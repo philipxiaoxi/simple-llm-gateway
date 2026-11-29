@@ -63,6 +63,8 @@ cp .env.example .env
 | `SKILLS_PATH` | Skills 文件目录。默认与数据库同级的 `skills/`（例如 `data/skills`） |
 | `DASHBOARD_STATS_REFRESH_SECONDS` | 概览图表落库刷新间隔，默认 1800 秒；请求只读快照 |
 | `ADMIN_JOBS_CACHE_SECONDS` | 定时任务面板快照缓存秒数，默认 1800（30 分钟）；0 关闭 |
+| `AIHOT_LEADERBOARD_DATA_URL` | 模型榜数据源，默认使用官方 Markdown `https://aihot.news/leaderboard.md`；原官方 `.data` 地址会自动迁移 |
+| `AIHOT_LEADERBOARD_PUBLIC_ENABLED` | 默认 `false`，榜单仅在管理端展示。开启公开转载前，请按 [AIHOT 使用条款](https://aihot.news/terms) 取得所需书面授权 |
 
 
 ### 2. 启动后端

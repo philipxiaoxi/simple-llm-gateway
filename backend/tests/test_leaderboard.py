@@ -1,26 +1,48 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from gzip import compress
 from unittest.mock import AsyncMock, patch
 
+import httpx
 import pytest
 from aihot_payloads import FLIGHT_PAYLOAD, REACT_ROUTER_PAYLOAD
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from app.clock import utcnow
+from app.config import get_settings
 from app.db import get_session_factory
 from app.models import LeaderboardSnapshot, UpstreamAccount
 from app.routers.local_agent import _sync_agent
 from app.services.leaderboard import (
     LeaderboardError,
     canonical_model_key,
+    fetch_leaderboard_text,
     mask_public_label,
     parse_leaderboard_payload,
 )
 
-# 当前上游形态：RSC 飞行载荷里渲染出的榜单表格（真实抓取样例见 aihot_payloads.py）
+# 历史形态：RSC 飞行载荷里渲染出的榜单表格（真实抓取样例见 aihot_payloads.py）
 RSC_PAYLOAD = FLIGHT_PAYLOAD
+MARKDOWN_PAYLOAD = """# 大模型排行榜
+
+- 更新：2026-11-29 20:06（北京时间）
+
+## 排名（共 3 个模型）
+
+| 名次 | 模型 | 厂商 | AIHOT 评分 | 上线日期 | 官方 API 价格（每百万 Token，输入 / 输出） |
+| --- | --- | --- | --- | --- | --- |
+| 1 | [Model A](https://aihot.news/leaderboard/model-a) | Vendor A | 78.3 | 2026-11-09 | ¥53.24 / ¥266.18（$8 / $40） |
+| 2 | [Model B](/leaderboard/model-b) | Vendor B | 77.3 | 2026-11-18 | 免费 / 免费（$0 / $0） |
+| 3 | [Model C](/leaderboard/model-c) | Vendor C | 76.6 | — | 厂商未列该型号的按量单价 |
+
+## 有成绩、暂不排名
+
+| 模型 | 厂商 | AIHOT 评分 | 原因 |
+| --- | --- | --- | --- |
+| [Model D](/leaderboard/model-d) | Vendor D | 72.4 | 评测数量还不够 |
+"""
 # 旧版形态：内联 {"entries":[...]} 的 JSON，解析仍要兼容
 LEGACY_RSC_PAYLOAD = (
     '1:{"entries":['
@@ -41,6 +63,57 @@ def _find_item(response, slug: str) -> dict:
     item = next((entry for entry in payload["items"] if entry["slug"] == slug), None)
     assert item is not None, f"{slug} 不在榜单里：{[entry['slug'] for entry in payload['items']]}"
     return item
+
+
+@pytest.fixture()
+def public_leaderboard_enabled(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(get_settings(), "aihot_leaderboard_public_enabled", True)
+
+
+def test_parse_markdown_leaderboard() -> None:
+    first, second, third = parse_leaderboard_payload(MARKDOWN_PAYLOAD)
+    assert (first["rank"], first["slug"], first["name"], first["provider"]) == (1, "model-a", "Model A", "Vendor A")
+    assert first["score"] == 78.3
+    assert first["released_at"] == "2026-11-09"
+    assert first["input_price_per_million_cny"] == 53.24
+    assert first["output_price_per_million_cny"] == 266.18
+    assert first["output_price_per_million_usd"] == 40
+    assert second["input_price_per_million_cny"] == second["input_price_per_million_usd"] == 0
+    assert third["input_price_per_million_cny"] is None
+    assert third["released_at"] is None
+    assert first["cache_input_price_per_million_cny"] is None
+    assert first["coverage"] is None
+
+
+def test_parse_markdown_keeps_only_top_30() -> None:
+    prefix = MARKDOWN_PAYLOAD.partition("| 1 |")[0].replace("共 3 个", "共 31 个")
+    rows = [f"| {i} | [Model {i}](/leaderboard/model-{i}) | Vendor | 60 | — | ¥1 / ¥2 |" for i in range(1, 32)]
+    assert [item["rank"] for item in parse_leaderboard_payload(prefix + "\n".join(rows))] == list(range(1, 31))
+
+
+@pytest.mark.parametrize("damage", ["| 2 |", "共 3 个", "76.6"])
+def test_parse_markdown_rejects_broken_table(damage: str) -> None:
+    with pytest.raises(LeaderboardError, match="Markdown 榜单"):
+        parse_leaderboard_payload(MARKDOWN_PAYLOAD.replace(damage, "broken" if damage != "共 3 个" else "共 4 个"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy_url", [None, "https://aihot.news/leaderboard.data"])
+async def test_fetch_markdown_leaderboard(monkeypatch: pytest.MonkeyPatch, legacy_url: str | None) -> None:
+    if legacy_url:
+        monkeypatch.setattr(get_settings(), "aihot_leaderboard_data_url", legacy_url)
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == "https://aihot.news/leaderboard.md"
+        assert request.headers["accept"].startswith("text/markdown")
+        assert request.headers["accept-encoding"] == "gzip"
+        return httpx.Response(
+            200, headers={"Content-Type": "text/markdown; charset=utf-8", "Content-Encoding": "gzip"},
+            content=compress(MARKDOWN_PAYLOAD.encode()),
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as http:
+        assert await fetch_leaderboard_text(http) == MARKDOWN_PAYLOAD
 
 
 def test_parse_legacy_entries_payload() -> None:
@@ -91,7 +164,7 @@ def test_parse_flight_leaderboard_payload() -> None:
 
 
 def test_parse_react_router_leaderboard_payload() -> None:
-    # 当前线上主用格式：React Router 单次取数（/leaderboard.data）
+    # 历史格式：React Router 单次取数（/leaderboard.data）
     items = parse_leaderboard_payload(REACT_ROUTER_PAYLOAD)
     assert len(items) == 30
     assert [item["rank"] for item in items] == list(range(1, 31))
@@ -261,7 +334,7 @@ def test_admin_leaderboard_reads_cache_without_fetching(client: TestClient, auth
 
 
 def test_admin_leaderboard_reflects_react_router_payload(client: TestClient, auth_headers: dict[str, str]) -> None:
-    # 线上主用格式：拉取的是 /leaderboard.data，序列化解析后要能落进快照并回读
+    # 保留对旧结构化数据源的兼容。
     with patch(
         "app.services.leaderboard.fetch_leaderboard_text", new=AsyncMock(return_value=REACT_ROUTER_PAYLOAD)
     ) as fetch:
@@ -282,6 +355,20 @@ def test_admin_leaderboard_reflects_react_router_payload(client: TestClient, aut
     assert item["coverage"] == 0.964
     assert item["input_price_per_million_cny"] == pytest.approx(26.8092)
     assert item["output_price_per_million_cny"] == pytest.approx(134.046)
+
+
+def test_admin_syncs_markdown_without_publishing_by_default(client: TestClient, auth_headers: dict[str, str]) -> None:
+    with patch("app.services.leaderboard.fetch_leaderboard_text", new=AsyncMock(return_value=MARKDOWN_PAYLOAD)) as fetch:
+        synced = client.post("/api/admin/jobs/leaderboard/run", headers=auth_headers)
+        assert synced.status_code == 200, synced.text
+        admin = client.get("/api/admin/leaderboard", headers=auth_headers)
+        assert admin.json()["source_updated_label"] == "2026-11-29 20:06（北京时间）"
+        assert _find_item(admin, "model-a")["score"] == 78.3
+        public = client.get("/api/share/leaderboard")
+        assert public.status_code == 200
+        assert public.json()["items"] == []
+        assert "未开启榜单公开转载" in public.json()["error_message"]
+        assert fetch.await_count == 1
 
 
 def test_admin_leaderboard_ignores_refresh_query(client: TestClient, auth_headers: dict[str, str]) -> None:
@@ -397,6 +484,7 @@ def test_leaderboard_local_coverage_lists_accounts_and_agents(
     assert agent_match["agent_route_id"] == "claude-local"
 
 
+@pytest.mark.usefixtures("public_leaderboard_enabled")
 def test_public_leaderboard_masks_account_info(client: TestClient, auth_headers: dict[str, str]) -> None:
     _seed_local_coverage(client, auth_headers)
     _seed_leaderboard(client, auth_headers)
@@ -414,6 +502,7 @@ def test_public_leaderboard_masks_account_info(client: TestClient, auth_headers:
     assert "macbook-studio" not in response.text
 
 
+@pytest.mark.usefixtures("public_leaderboard_enabled")
 def test_public_leaderboard_does_not_fetch(client: TestClient, auth_headers: dict[str, str]) -> None:
     with patch("app.services.leaderboard.fetch_leaderboard_text", new=AsyncMock(return_value=RSC_PAYLOAD)) as fetch:
         empty = client.get("/api/share/leaderboard")
@@ -487,6 +576,7 @@ def test_leaderboard_benchmark_is_none_without_results(
     assert item["benchmark"] is None
 
 
+@pytest.mark.usefixtures("public_leaderboard_enabled")
 def test_public_leaderboard_masks_benchmark_account(client: TestClient, auth_headers: dict[str, str]) -> None:
     _seed_benchmark(client, auth_headers, model="claude-fable-5", ok=True, speed=77.0)
     _seed_leaderboard(client, auth_headers)
@@ -498,16 +588,17 @@ def test_public_leaderboard_masks_benchmark_account(client: TestClient, auth_hea
     assert "Bench Acct" not in response.text
 
 
+@pytest.mark.usefixtures("public_leaderboard_enabled")
 def test_leaderboard_refresh_failure_keeps_cache_and_reports_error(
     client: TestClient, auth_headers: dict[str, str]
 ) -> None:
     _seed_leaderboard(client, auth_headers)
     _age_snapshot(days=2)
-    reason = "榜单载荷中没有 entries（AIHOT 页面结构可能已改版）"
+    reason = "AIHOT Markdown 榜单的排名表格式无效，未更新缓存"
 
     with patch(
         "app.services.leaderboard.fetch_leaderboard_text",
-        new=AsyncMock(side_effect=LeaderboardError(reason)),
+        new=AsyncMock(return_value=MARKDOWN_PAYLOAD.replace("共 3 个", "共 4 个")),
     ):
         failed = client.post("/api/admin/jobs/leaderboard/run", headers=auth_headers)
     assert failed.status_code == 502

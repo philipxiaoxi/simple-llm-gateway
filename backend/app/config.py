@@ -62,11 +62,10 @@ class Settings(BaseSettings):
     skills_path: str = ""
     tools_path: str = ""
     tools_download_timeout_seconds: int = 3600
-    # AIHOT 模型榜（原 aihot.virxact.com 已 301 到新域名，直接用新域名少一跳）
+    # AIHOT 模型榜：网页用于展示，官方 Markdown 用于程序读取。
     aihot_leaderboard_url: str = "https://aihot.news/leaderboard"
-    # 榜单数据走页面同源的单次取数端点（React Router .data），是结构化 JSON，
-    # 比解析渲染后的 HTML/RSC 稳；页面地址仍用于展示与「查看原榜」链接。
-    aihot_leaderboard_data_url: str = "https://aihot.news/leaderboard.data"
+    aihot_leaderboard_data_url: str = "https://aihot.news/leaderboard.md"
+    aihot_leaderboard_public_enabled: bool = False
     aihot_leaderboard_ttl_seconds: int = 43200
     aihot_leaderboard_min_refresh_seconds: int = 60
     # 概览图表落库后的刷新间隔（秒）。请求只读快照，后台任务按这个间隔重算。

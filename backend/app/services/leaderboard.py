@@ -21,7 +21,7 @@ from app.models import (
 )
 from app.services import model_caps as model_caps_service
 
-USER_AGENT = "simple-llm-gateway/0.1 (internal cache; not a public mirror)"
+USER_AGENT = "simple-llm-gateway/0.1"
 # 排行榜/仪表盘只回看最近这么多次测速，避免随历史增长全表重算
 BENCHMARK_LOOKBACK_RUNS = 30
 
@@ -380,7 +380,7 @@ def _parse_flight_entries(text: str) -> list[dict[str, Any]]:
     return []
 
 
-# ---- 新版载荷：React Router 单次取数（/leaderboard.data）----
+# ---- 历史载荷：React Router 单次取数（/leaderboard.data）----
 # 2026-09 页面从 Next.js RSC 迁到 React Router（Remix）后，渲染用的 class 名全部
 # 换掉了，HTML/RSC 解析直接失配。页面同源的 .data 端点返回 React Router 序列化
 # 载荷：一个扁平 JSON 数组，数组元素之间用下标互相引用（对象键形如 "_<下标>"，
@@ -516,7 +516,75 @@ def _parse_react_router_entries(text: str) -> list[dict[str, Any]] | None:
     return entries
 
 
+_MD_MODEL = re.compile(r"\[([^\]]+)\]\((?:https://aihot\.news)?/leaderboard/([a-z0-9-]+)\)")
+_MD_NUMBER = r"[0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?"
+_MD_PRICE = re.compile(
+    rf"(¥{_MD_NUMBER}|免费)\s*/\s*(¥{_MD_NUMBER}|免费)"
+    rf"(?:\s*[（(]\$({_MD_NUMBER})\s*/\s*\$({_MD_NUMBER})[）)])?"
+)
+_MD_UPDATED = re.compile(r"^-[ \t]+更新[：:]\s*([^\r\n]+)", re.MULTILINE)
+_MD_COUNT = re.compile(r"^## 排名（共 ([0-9]+) 个模型）", re.MULTILINE)
+
+
+def _md_cells(line: str) -> list[str]:
+    return [cell.strip().replace(r"\|", "|") for cell in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
+
+
+def _parse_markdown_entries(text: str) -> list[dict[str, Any]] | None:
+    lines = iter(text.splitlines())
+    for line in lines:
+        if line.lstrip().startswith("|") and _md_cells(line)[:5] == ["名次", "模型", "厂商", "AIHOT 评分", "上线日期"]:
+            break
+    else:
+        return None
+
+    error = "AIHOT Markdown 榜单的排名表格式无效，未更新缓存"
+    separator = _md_cells(next(lines, ""))
+    if len(separator) != 6 or not all(re.fullmatch(r":?-{3,}:?", cell) for cell in separator):
+        raise LeaderboardError(error)
+
+    entries = []
+    slugs = set()
+    for line in lines:
+        if not line.lstrip().startswith("|"):
+            break
+        cells = _md_cells(line)
+        if len(cells) != 6:
+            raise LeaderboardError(error)
+        rank, model, provider, score, released_at, price = cells
+        link = _MD_MODEL.fullmatch(model)
+        if not link or rank != str(len(entries) + 1) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", score):
+            raise LeaderboardError(error)
+        name, slug = link.groups()
+        if slug in slugs or not name.strip() or not provider:
+            raise LeaderboardError(error)
+        slugs.add(slug)
+        entry = _empty_entry()
+        entry.update(
+            rank=int(rank),
+            slug=slug,
+            name=name.strip(),
+            provider=provider,
+            score=float(score),
+            released_at=released_at if re.fullmatch(r"\d{4}-\d{2}-\d{2}", released_at) else None,
+        )
+        quote = _MD_PRICE.fullmatch(price)
+        if quote:
+            for kind, cny, usd in zip(("input", "output"), quote.groups()[:2], quote.groups()[2:], strict=True):
+                entry[f"{kind}_price_per_million_cny"] = 0.0 if cny == "免费" else float(cny[1:].replace(",", ""))
+                if usd is not None:
+                    entry[f"{kind}_price_per_million_usd"] = float(usd.replace(",", ""))
+        entries.append(entry)
+    count = _MD_COUNT.search(text)
+    if not entries or (count and count.group(1) != str(len(entries))):
+        raise LeaderboardError(error)
+    return entries[:30]
+
+
 def parse_leaderboard_payload(text: str) -> list[dict[str, Any]]:
+    markdown_entries = _parse_markdown_entries(text)
+    if markdown_entries is not None:
+        return markdown_entries
     react_router_entries = _parse_react_router_entries(text)
     if react_router_entries is not None:
         return react_router_entries
@@ -862,30 +930,31 @@ def refresh_is_too_soon(snapshot: LeaderboardSnapshot | None, now: datetime | No
 
 
 DATA_HEADERS = {
-    "Accept": "application/json, text/x-script, */*",
+    "Accept": "text/markdown, application/json;q=0.9, text/x-script;q=0.8, */*;q=0.1",
+    "Accept-Encoding": "gzip",
     "User-Agent": USER_AGENT,
 }
 
 
 async def fetch_leaderboard_text(client: httpx.AsyncClient | None = None) -> str:
-    """拉取榜单数据。
-
-    新版页面用 React Router，渲染后的 HTML 里 class 名会随改版漂移，所以取页面
-    同源的单次取数端点（.data），返回结构化 JSON，解析对结构变化更稳。
-    """
+    """拉取 AIHOT 官方 Markdown 榜单；不依赖网页的内部取数端点。"""
     settings = get_settings()
     timeout = min(30, max(5, settings.request_timeout_seconds))
+    url = settings.aihot_leaderboard_data_url
+    # 兼容部署里显式填写过的旧官方地址；自定义授权数据源仍按原配置读取。
+    if url in {"https://aihot.news/leaderboard.data", "https://aihot.virxact.com/leaderboard.data"}:
+        url = "https://aihot.news/leaderboard.md"
     try:
         if client is not None:
             response = await client.get(
-                settings.aihot_leaderboard_data_url,
+                url,
                 headers=DATA_HEADERS,
                 timeout=timeout,
                 follow_redirects=True,
             )
         else:
             async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as http_client:
-                response = await http_client.get(settings.aihot_leaderboard_data_url, headers=DATA_HEADERS)
+                response = await http_client.get(url, headers=DATA_HEADERS)
         response.raise_for_status()
         return response.text
     except httpx.HTTPError as error:
@@ -934,6 +1003,10 @@ async def get_leaderboard(
     ignore_cooldown: bool = False,
     client: httpx.AsyncClient | None = None,
 ) -> dict[str, Any]:
+    if public and not get_settings().aihot_leaderboard_public_enabled:
+        payload = snapshot_to_payload(db, None, public=True)
+        payload["error_message"] = "本站未开启榜单公开转载，请查看 AIHOT 原榜。"
+        return payload
     snapshot = _latest_snapshot(db)
     if public or not force:
         has_entries = bool(snapshot and snapshot.entries_json and snapshot.entries_json != "[]")
@@ -953,7 +1026,8 @@ async def get_leaderboard(
     try:
         text = await fetch_leaderboard_text(client)
         entries = parse_leaderboard_payload(text)
-        snapshot = save_snapshot(db, entries)
+        updated = _MD_UPDATED.search(text)
+        snapshot = save_snapshot(db, entries, source_updated_label=updated.group(1).strip()[:128] if updated else None)
         return snapshot_to_payload(db, snapshot)
     except LeaderboardError as error:
         if snapshot and snapshot.entries_json and snapshot.entries_json != "[]":

@@ -32,7 +32,7 @@ export function PublicLeaderboardPage() {
           isLoading={isLoading}
           isError={isError}
           error={error}
-          emptyText="还没有缓存。请稍后再看。"
+          emptyText="暂无可公开展示的榜单，可前往 AIHOT 原站查看。"
           onRetry={() => void refetch()}
         />
       </div>

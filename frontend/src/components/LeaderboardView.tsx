@@ -141,6 +141,9 @@ export function LeaderboardView({
           <div className="mt-2 truncate text-sm text-paper lg:mt-3 lg:text-lg">
             {data?.fetched_at ? formatTime(data.fetched_at) : '尚未拉取'}
           </div>
+          {data?.source_updated_label ? (
+            <div className="mt-1 text-xs text-mist">AIHOT 更新：{data.source_updated_label}</div>
+          ) : null}
         </Card>
       </div>
 
