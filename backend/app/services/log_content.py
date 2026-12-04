@@ -26,7 +26,7 @@ from app.services.reasoning import dump_reasoning_json, parse_reasoning_json
 _LOG = logging.getLogger(__name__)
 _LIVE_SEQ = 1 << 40
 _MAX_EVENT_BYTES = 1024 * 1024
-_MAX_LIVE_BYTES = 256 * 1024 * 1024
+_MAX_LIVE_BYTES = 50 * 1024 * 1024 * 1024
 _REPLAY_TTL = 3600
 _REPLAY_LIMIT = 2048
 _replay: OrderedDict[tuple, tuple[float, str]] = OrderedDict()
