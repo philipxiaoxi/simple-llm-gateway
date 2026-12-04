@@ -231,6 +231,15 @@ def test_share_lookup_tokens_are_per_key(client: TestClient, auth_headers: dict[
     _add_log(first["id"], first["account_id"], 10, now)
     _add_log(first["id"], first["account_id"], 20, yesterday)
     _add_log(second["id"], first["account_id"], 99, now)
+    # 累计 Token 走日聚合（后台任务补齐），测试里手动触发一次
+    from app.db import get_session_factory
+    from app.services import dashboard_stats
+
+    session = get_session_factory()()
+    try:
+        dashboard_stats.refresh_all(session)
+    finally:
+        session.close()
 
     mine = client.post("/api/share/lookup", json={"api_key": first["key"]}).json()
     other = client.post("/api/share/lookup", json={"api_key": second["key"]}).json()
