@@ -70,6 +70,10 @@ def test_log_content_migration_requires_builtin_administrator(client, auth_heade
     assert client.post(f"{cleanup}/start", headers=reader, json={"backup_confirmed": True}).status_code == 403
     assert client.post(f"{cleanup}/pause", headers=reader).status_code == 403
     assert client.get(cleanup, headers=auth_headers).json()["state"] == "unavailable"
+    release = "/api/admin/logs/content-release"
+    assert client.get(release, headers=reader).status_code == 403
+    assert client.post(f"{release}/start", headers=reader, json={"release_confirmed": True}).status_code == 403
+    assert client.get(release, headers=auth_headers).json()["state"] == "unavailable"
 
 
 # ---------------------------------------------------------------- 目录与映射完整性

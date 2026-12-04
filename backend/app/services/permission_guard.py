@@ -447,6 +447,8 @@ EXEMPT_PATHS = frozenset(
         "/api/admin/logs/content-cleanup",
         "/api/admin/logs/content-cleanup/start",
         "/api/admin/logs/content-cleanup/pause",
+        "/api/admin/logs/content-release",
+        "/api/admin/logs/content-release/start",
         # 服务目录只返回能力元数据，供广场与 MCP Key 授权页使用；可见性由前端按各能力权限过滤
         "/api/admin/mcp/catalog",
     }
