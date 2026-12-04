@@ -28,6 +28,14 @@ const CLEANUP_STATES = {
   completed: { label: '已完成', tone: 'ok' },
 } as const
 
+const RELEASE_STATES = {
+  unavailable: { label: '暂不可用', tone: 'mist' },
+  idle: { label: '未开始', tone: 'mist' },
+  releasing: { label: '释放中', tone: 'info' },
+  failed: { label: '释放失败', tone: 'bad' },
+  completed: { label: '已完成', tone: 'ok' },
+} as const
+
 const PHASES = [
   { state: 'scanning', label: '扫描', bytes: 'scanned_bytes', rows: 'scanned_rows' },
   { state: 'copying', label: '复制', bytes: 'copied_bytes', rows: 'copied_rows' },
@@ -218,8 +226,7 @@ export function LogContentMigrationCard({ username }: { username: string }) {
             </dl>
           </>
         ) : null}
-        {state === 'completed' ? <LogContentCleanupSection username={username} /> : null}
-      </Card>
+        {state === 'completed' ? <LogContentCleanupSection username={username} /> : null}      </Card>
     </section>
   )
 }
@@ -279,7 +286,7 @@ function LogContentCleanupSection({ username }: { username: string }) {
           </div>
           {!denied ? (
             <p className="mt-1 text-sm text-mist">
-              清理原库中的旧正文副本，保留已迁移的正文和日志记录。清理产生的空间可由 SQLite 在原库内复用，数据库文件通常不会缩小，系统不会自动执行 VACUUM。
+              清理原库中的旧正文副本，保留已迁移的正文和日志记录。清理产生的空间可由 SQLite 在原库内复用，数据库文件通常不会缩小；可通过下方“释放空间”执行 VACUUM 真正收缩文件。
             </p>
           ) : null}
         </div>
@@ -337,6 +344,7 @@ function LogContentCleanupSection({ username }: { username: string }) {
           </dl>
         </>
       ) : null}
+      {state === 'completed' ? <LogContentReleaseSection username={username} /> : null}
       {backupConfirmed !== null && !denied ? (
         <Dialog
           title="确认清理原库日志正文"
@@ -368,6 +376,149 @@ function LogContentCleanupSection({ username }: { username: string }) {
               onChange={(event) => setBackupConfirmed(event.currentTarget.checked)}
             />
             我已完成数据库备份，并确认备份可用于恢复。
+          </label>
+        </Dialog>
+      ) : null}
+    </section>
+  )
+}
+
+function LogContentReleaseSection({ username }: { username: string }) {
+  const titleId = useId()
+  const [confirmed, setConfirmed] = useState<boolean | null>(null)
+  const queryClient = useQueryClient()
+  const queryKey = ['log-content-release', username] as const
+  const mutation = useMutation({
+    mutationFn: () => api.startLogContentRelease(true),
+    retry: false,
+    onMutate: () => queryClient.cancelQueries({ queryKey }),
+    onSuccess: (data) => queryClient.setQueryData(queryKey, data),
+    onError: (error) => {
+      if (!isAccessError(error)) void queryClient.invalidateQueries({ queryKey, refetchType: 'none' })
+    },
+  })
+  const query = useQuery({
+    queryKey,
+    queryFn: ({ signal }) => api.logContentRelease(signal),
+    enabled: !mutation.isPending && !isAccessError(mutation.error),
+    retry: false,
+    staleTime: 1000,
+    refetchInterval: ({ state }) => state.data?.state === 'releasing' && !isAccessError(state.error) ? 2000 : false,
+    refetchOnWindowFocus: ({ state }) => !isAccessError(state.error),
+    refetchOnReconnect: ({ state }) => !isAccessError(state.error),
+  })
+
+  const denied = isAccessError(query.error) || isAccessError(mutation.error)
+  const release = denied ? undefined : query.data
+  const state = release?.state
+  const status = state ? RELEASE_STATES[state] : undefined
+  const startLabel = state === 'idle' ? '释放空间' : state === 'failed' ? '重试释放' : null
+  const busy = mutation.isPending || query.isError
+  const reusable = release?.reusable_bytes
+  const metrics = release && state !== 'unavailable' ? [
+    { label: '已耗时', value: release.elapsed_seconds === 0 ? '0 s' : formatDuration(release.elapsed_seconds * 1000) },
+    { label: '已释放', value: release.released_bytes == null ? '—' : storageSize(release.released_bytes) },
+    { label: '可复用空间', value: reusable == null ? '—' : storageSize(reusable) },
+  ] : []
+
+  return (
+    <section aria-labelledby={titleId} className="space-y-3 border-t border-line pt-4">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 id={titleId} className="font-semibold text-paper">释放 SQLite 可复用空间</h3>
+            <span role="status">
+              {status ? <Badge tone={status.tone}>{status.label}</Badge> : null}
+            </span>
+          </div>
+          {!denied ? (
+            <p className="mt-1 text-sm text-mist">
+              对主库执行 VACUUM，把清理留下的可复用空间真正归还给文件系统，数据库文件会缩小。期间主库被独占锁定，日志写入和历史日志查询会阻塞到完成，请勿重启服务。
+            </p>
+          ) : null}
+        </div>
+        {!denied ? (
+          <div className="flex flex-wrap gap-2 sm:shrink-0">
+            <Button type="button" variant="line" disabled={query.isFetching || mutation.isPending} onClick={() => void query.refetch()}>
+              <RefreshCw size={14} className={cn(query.isFetching && 'animate-spin')} aria-hidden="true" />
+              {query.isError ? '重试查询' : '刷新释放状态'}
+            </Button>
+            {startLabel && reusable ? (
+              <Button type="button" variant="danger" disabled={busy} onClick={() => setConfirmed(false)}>
+                一键释放 {storageSize(reusable)}
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+
+      {denied ? <p role="alert" className="text-sm text-danger">当前会话无权访问空间释放。</p> : null}
+      {!denied && query.isPending ? <p role="status" className="text-sm text-mist">正在读取释放状态…</p> : null}
+      {!denied && mutation.isPending ? <p role="status" className="text-sm text-mist">正在处理释放请求…</p> : null}
+      {!denied && query.isError ? (
+        <p role="alert" className="break-words text-sm text-danger">
+          释放状态读取失败：{errorMessage(query.error, '请重试。')}{release ? ' 下方为上次读取的状态。' : ''}
+        </p>
+      ) : null}
+      {!denied && mutation.isError ? (
+        <p role="alert" className="break-words text-sm text-danger">释放操作失败：{errorMessage(mutation.error, '请重试。')}</p>
+      ) : null}
+      {release?.error || state === 'failed' ? (
+        <p role="alert" className="break-words text-sm text-danger">{release?.error || '释放失败，可重试。'}</p>
+      ) : null}
+      {state === 'releasing' ? (
+        <div className="space-y-1 rounded-lg border border-line/70 bg-elevate/40 px-3 py-2 text-sm">
+          <div className="flex items-center justify-between gap-2 font-medium text-paper">
+            <span>正在释放空间</span>
+          </div>
+          <p className="text-xs text-mist">VACUUM 期间无法显示细粒度进度，完成后状态会自动更新。期间日志写入会被阻塞，属正常现象。</p>
+        </div>
+      ) : null}
+      {metrics.length ? (
+        <dl className="grid grid-cols-2 gap-3 text-xs lg:grid-cols-3">
+          {metrics.map(({ label, value }) => (
+            <div key={label} className="min-w-0">
+              <dt className="text-mist">{label}</dt>
+              <dd className="mt-1 break-words tabular-nums text-paper">{value}</dd>
+            </div>
+          ))}
+        </dl>
+      ) : null}
+      {confirmed !== null && !denied ? (
+        <Dialog
+          title="确认释放 SQLite 可复用空间"
+          onClose={() => setConfirmed(null)}
+          footer={(
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button type="button" variant="line" onClick={() => setConfirmed(null)}>取消</Button>
+              <Button
+                type="button"
+                variant="danger"
+                disabled={!confirmed || !startLabel || busy}
+                onClick={() => {
+                  if (!confirmed || !startLabel || busy) return
+                  setConfirmed(null)
+                  mutation.mutate()
+                }}
+              >
+                确认{startLabel || '释放'}
+              </Button>
+            </div>
+          )}
+        >
+          <p className="text-sm text-mist">
+            此操作会对主库执行 VACUUM，释放 {reusable != null ? storageSize(reusable) : ''} 可复用空间。期间主库被独占锁定：
+            日志写入和历史日志查询会阻塞到完成，{reusable != null && reusable >= 1024 ** 3 ? '十几 GiB 级别的库通常需要几十分钟；' : ''}
+            释放前请确保磁盘剩余空间充足（约等于收缩后数据库文件的大小）。
+          </p>
+          <label className="mt-4 flex items-start gap-2 text-sm text-paper">
+            <input
+              type="checkbox"
+              className="mt-0.5 h-4 w-4 shrink-0 accent-signal"
+              checked={confirmed}
+              onChange={(event) => setConfirmed(event.currentTarget.checked)}
+            />
+            我已了解上述影响，磁盘剩余空间充足，期间不会重启服务。
           </label>
         </Dialog>
       ) : null}

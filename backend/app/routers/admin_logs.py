@@ -38,6 +38,7 @@ from app.services.log_content_migration import (
     migration_start,
     migration_status,
 )
+from app.services.log_content_release import release_start, release_status
 from app.services.permission_guard import require_permission
 from app.services.proxy import parse_json
 from app.services.reasoning import parse_reasoning_json, summarize_reasoning
@@ -167,6 +168,8 @@ def get_content_cleanup() -> dict:
 def start_content_cleanup(confirmation: CleanupConfirmation) -> dict:
     if not confirmation.backup_confirmed:
         raise HTTPException(status_code=422, detail="请先确认已备份主库和正文归档，并验证备份可恢复。")
+    if release_status()["state"] == "releasing":
+        raise HTTPException(status_code=409, detail="正在释放数据库空间，完成后再清理。")
     try:
         return cleanup_start()
     except ValueError as exc:
@@ -176,6 +179,25 @@ def start_content_cleanup(confirmation: CleanupConfirmation) -> dict:
 @router.post("/content-cleanup/pause", dependencies=[Depends(require_permission("*"))])
 def pause_content_cleanup() -> dict:
     return cleanup_pause()
+
+
+class ReleaseConfirmation(BaseModel):
+    release_confirmed: StrictBool
+
+
+@router.get("/content-release", dependencies=[Depends(require_permission("*"))])
+def get_content_release() -> dict:
+    return release_status()
+
+
+@router.post("/content-release/start", dependencies=[Depends(require_permission("*"))])
+def start_content_release(confirmation: ReleaseConfirmation) -> dict:
+    if not confirmation.release_confirmed:
+        raise HTTPException(status_code=422, detail="请先确认已了解释放期间的影响，并确保磁盘剩余空间充足。")
+    try:
+        return release_start()
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @contextmanager

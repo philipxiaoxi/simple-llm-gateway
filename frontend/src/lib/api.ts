@@ -416,6 +416,14 @@ export type LogContentCleanup = {
   reusable_bytes: number | null
 }
 
+export type LogContentRelease = {
+  state: 'unavailable' | 'idle' | 'releasing' | 'failed' | 'completed'
+  reusable_bytes: number | null
+  released_bytes: number | null
+  elapsed_seconds: number
+  error: string | null
+}
+
 export type LogItem = {
   id: number
   account_id: number
@@ -1227,6 +1235,12 @@ export const api = {
     }),
   pauseLogContentCleanup: () =>
     request<LogContentCleanup>('/api/admin/logs/content-cleanup/pause', { method: 'POST' }),
+  logContentRelease: (signal?: AbortSignal) =>
+    request<LogContentRelease>('/api/admin/logs/content-release', { signal }),
+  startLogContentRelease: (releaseConfirmed: true) =>
+    request<LogContentRelease>('/api/admin/logs/content-release/start', {
+      method: 'POST', body: JSON.stringify({ release_confirmed: releaseConfirmed }),
+    }),
   log: (id: number, includeBodies = false) =>
     request<LogItem>(`/api/admin/logs/${id}?include_bodies=${includeBodies ? 'true' : 'false'}`),
   logMessages: (
