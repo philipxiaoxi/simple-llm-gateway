@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib
 import secrets
 from collections.abc import Callable
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import jwt
@@ -174,7 +174,7 @@ def watermark_from_token(token: str | None, scope: str = DEFAULT_SCOPE) -> dict[
     issued_raw = payload.get("iat")
     issued_at = None
     if isinstance(issued_raw, int | float):
-        issued_at = datetime.fromtimestamp(issued_raw, tz=timezone.utc).isoformat()
+        issued_at = datetime.fromtimestamp(issued_raw, tz=UTC).isoformat()
     return {"code": str(payload["code"]), "issued_at": issued_at}
 
 
@@ -185,7 +185,7 @@ def issue_session(
     _prune_sessions(db)
     scope = row.scope
     code = _generate_code(db)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     expires = now + timedelta(seconds=GATE_TTL_SECONDS)
     db.add(
         InfoPublicSession(

@@ -6,6 +6,7 @@ from sqlalchemy import select
 
 from app.models import UpstreamAccount
 
+
 def _make_key(client: TestClient, auth_headers: dict[str, str], status: str = "active") -> tuple[str, int]:
     account = client.post(
         "/api/admin/accounts",

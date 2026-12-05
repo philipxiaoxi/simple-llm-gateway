@@ -211,10 +211,11 @@ def test_cross_base_search(client: TestClient, auth_headers: dict[str, str]):
 
 
 def test_mcp_tools_filtered_by_key_capabilities(client: TestClient, auth_headers: dict[str, str]):
+    from sqlalchemy import select
+
     from app.db import get_session_factory
     from app.mcp_server import _current_mcp_key_id, build_mcp_app, mcp, register_all_tools
     from app.models import McpKey
-    from sqlalchemy import select
 
     build_mcp_app()
     register_all_tools()

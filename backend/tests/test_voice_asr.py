@@ -32,7 +32,7 @@ class FakeWebSocket:
         self._started = asyncio.Event()
 
     async def send(self, payload: Any) -> None:
-        if isinstance(payload, (bytes, bytearray)):
+        if isinstance(payload, bytes | bytearray):
             self.sent_bytes.append(bytes(payload))
             return
         frame = json.loads(payload)
@@ -41,7 +41,7 @@ class FakeWebSocket:
             # 模拟服务端立刻回 task-started
             self._started.set()
 
-    def __aiter__(self) -> "FakeWebSocket":
+    def __aiter__(self) -> FakeWebSocket:
         return self
 
     async def __anext__(self) -> str:

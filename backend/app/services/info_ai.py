@@ -138,7 +138,7 @@ def _parse_decision(raw: str) -> dict[str, Any] | None:
     is_ad = bool(data.get("is_ad"))
     raw_score = data.get("score")
     score: int | None = None
-    if isinstance(raw_score, (int, float)) and not isinstance(raw_score, bool):
+    if isinstance(raw_score, int | float) and not isinstance(raw_score, bool):
         score = max(0, min(100, int(raw_score)))
     label = str(data.get("label") or "").strip()[:32]
     if not label:

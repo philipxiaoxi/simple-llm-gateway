@@ -377,9 +377,9 @@ def test_refresh_expiring_oauth_tokens_updates_due_account(
 
     from sqlalchemy import select
 
+    from app.config import get_settings
     from app.crypto import decrypt_secret
     from app.db import get_session_factory
-    from app.config import get_settings
     from app.models import OAuthToken
     from app.services.grok_oauth import refresh_expiring_oauth_tokens
 

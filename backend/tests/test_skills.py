@@ -3,7 +3,7 @@ from __future__ import annotations
 import io
 import json
 import zipfile
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import jwt
@@ -12,9 +12,8 @@ from sqlalchemy import select
 
 from app.config import get_settings
 from app.db import get_session_factory
-from app.models import Admin, Skill, SkillClassificationSettings, UpstreamAccount
+from app.models import Admin, SkillClassificationSettings, UpstreamAccount
 from app.services import skills as skills_service
-
 
 SKILL_MD = """---
 name: planning-with-files
@@ -402,7 +401,7 @@ def test_skill_download_url_requires_admin(client: TestClient, auth_headers: dic
 def test_skill_download_token_rejects_expired_tampered_and_revoked(client: TestClient, auth_headers: dict[str, str]) -> None:
     item = _upload_single_skill(client, auth_headers)
     settings = get_settings()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
     def make_token(*, skill_id: int, expires_at, version: int, scope: str = "skill") -> str:
         return jwt.encode(
@@ -482,7 +481,7 @@ def test_skill_upload_url_requires_admin(client: TestClient) -> None:
 
 def test_skill_upload_token_rejects_expired_tampered_and_revoked(client: TestClient, auth_headers: dict[str, str]) -> None:
     settings = get_settings()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     payload = _zip_bytes({"planning-with-files/SKILL.md": SKILL_MD})
 
     def make_token(*, expires_at, version: int, scope: str = "skill_upload") -> str:

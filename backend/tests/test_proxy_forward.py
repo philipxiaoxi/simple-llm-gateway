@@ -159,14 +159,13 @@ def test_openai_stream_keeps_reasoning_separate(client: TestClient, auth_headers
 
         return chunks()
 
-    with patch("app.services.proxy.call_chat", new=AsyncMock(side_effect=fake_stream)):
-        with client.stream(
-            "POST",
-            "/v1/chat/completions",
-            headers={"Authorization": f"Bearer {key}"},
-            json={"model": "deepseek-v4.1-flash", "stream": True, "messages": [{"role": "user", "content": "hi"}]},
-        ) as response:
-            text = "".join(response.iter_text())
+    with patch("app.services.proxy.call_chat", new=AsyncMock(side_effect=fake_stream)), client.stream(
+        "POST",
+        "/v1/chat/completions",
+        headers={"Authorization": f"Bearer {key}"},
+        json={"model": "deepseek-v4.1-flash", "stream": True, "messages": [{"role": "user", "content": "hi"}]},
+    ) as response:
+        text = "".join(response.iter_text())
 
     assert '"reasoning_content": "思考中"' in text
     assert '"content": "思考中"' not in text
@@ -480,14 +479,13 @@ def test_stream_requests_include_usage(client: TestClient, auth_headers: dict[st
 
         return chunks()
 
-    with patch("app.services.proxy.call_chat", new=fake_stream):
-        with client.stream(
-            "POST",
-            "/v1/chat/completions",
-            headers={"Authorization": f"Bearer {key}"},
-            json={"model": "deepseek-chat", "stream": True, "messages": [{"role": "user", "content": "hi"}]},
-        ) as response:
-            "".join(response.iter_text())
+    with patch("app.services.proxy.call_chat", new=fake_stream), client.stream(
+        "POST",
+        "/v1/chat/completions",
+        headers={"Authorization": f"Bearer {key}"},
+        json={"model": "deepseek-chat", "stream": True, "messages": [{"role": "user", "content": "hi"}]},
+    ) as response:
+        "".join(response.iter_text())
     assert captured["extra"]["stream_options"]["include_usage"] is True
     detail = client.get(
         f"/api/admin/logs/{client.get('/api/admin/logs', headers=auth_headers).json()['items'][0]['id']}",
@@ -507,14 +505,13 @@ def test_stream_without_usage_estimates_tokens(client: TestClient, auth_headers:
 
         return chunks()
 
-    with patch("app.services.proxy.call_chat", new=AsyncMock(side_effect=fake_stream)):
-        with client.stream(
-            "POST",
-            "/v1/chat/completions",
-            headers={"Authorization": f"Bearer {key}"},
-            json={"model": "deepseek-chat", "stream": True, "messages": [{"role": "user", "content": "hello there"}]},
-        ) as response:
-            "".join(response.iter_text())
+    with patch("app.services.proxy.call_chat", new=AsyncMock(side_effect=fake_stream)), client.stream(
+        "POST",
+        "/v1/chat/completions",
+        headers={"Authorization": f"Bearer {key}"},
+        json={"model": "deepseek-chat", "stream": True, "messages": [{"role": "user", "content": "hello there"}]},
+    ) as response:
+        "".join(response.iter_text())
     detail = client.get(
         f"/api/admin/logs/{client.get('/api/admin/logs', headers=auth_headers).json()['items'][0]['id']}",
         headers=auth_headers,
@@ -600,18 +597,17 @@ def test_stream_reconstructs_log(client: TestClient, auth_headers: dict[str, str
 
         return chunks()
 
-    with patch("app.services.proxy.call_chat", new=AsyncMock(side_effect=fake_stream)):
-        with client.stream(
-            "POST",
-            "/v1/chat/completions",
-            headers={"Authorization": f"Bearer {key}"},
-            json={
-                "model": "deepseek-chat",
-                "stream": True,
-                "messages": [{"role": "user", "content": "hi"}],
-            },
-        ) as response:
-            text = "".join(response.iter_text())
+    with patch("app.services.proxy.call_chat", new=AsyncMock(side_effect=fake_stream)), client.stream(
+        "POST",
+        "/v1/chat/completions",
+        headers={"Authorization": f"Bearer {key}"},
+        json={
+            "model": "deepseek-chat",
+            "stream": True,
+            "messages": [{"role": "user", "content": "hi"}],
+        },
+    ) as response:
+        text = "".join(response.iter_text())
     assert "data:" in text
     logs = client.get("/api/admin/logs", headers=auth_headers).json()
     wait_for_log_content()
@@ -852,19 +848,18 @@ def test_anthropic_stream_thinking_and_tools(
 
         return chunks()
 
-    with patch("app.services.proxy.call_chat", new=AsyncMock(side_effect=fake_stream)):
-        with client.stream(
-            "POST",
-            "/v1/messages",
-            headers={"x-api-key": key},
-            json={
-                "model": "deepseek-v4-flash",
-                "max_tokens": 32,
-                "stream": True,
-                "messages": [{"role": "user", "content": "hi"}],
-            },
-        ) as response:
-            text = "".join(response.iter_text())
+    with patch("app.services.proxy.call_chat", new=AsyncMock(side_effect=fake_stream)), client.stream(
+        "POST",
+        "/v1/messages",
+        headers={"x-api-key": key},
+        json={
+            "model": "deepseek-v4-flash",
+            "max_tokens": 32,
+            "stream": True,
+            "messages": [{"role": "user", "content": "hi"}],
+        },
+    ) as response:
+        text = "".join(response.iter_text())
     assert "thinking_delta" in text
     assert "text_delta" in text
     assert "tool_use" in text
@@ -1034,13 +1029,15 @@ def test_anthropic_upstream_stream_passthrough(
             return None
 
     captured: dict = {}
-    with patch("app.services.proxy.httpx.AsyncClient", return_value=FakeClient()):
-        with client.stream(
+    with (
+        patch("app.services.proxy.httpx.AsyncClient", return_value=FakeClient()),
+        client.stream(
             "POST",
             "/v1/messages",
             headers={"x-api-key": key},
             json={"model": "claude-sonnet-4-6", "max_tokens": 16, "stream": True, "messages": [{"role": "user", "content": "hi"}]},
-        ) as response:
+        ) as response,
+    ):
             text = "".join(response.iter_text())
     assert "text_delta" in text
     assert "message_stop" in text

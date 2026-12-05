@@ -14,7 +14,6 @@ from sqlalchemy import text
 from app.capabilities import ensure_defaults
 from app.config import get_settings, validate_app_secret_key
 from app.db import get_engine, get_session_factory, init_db
-from app.deps import get_current_admin
 from app.generation.service import generation_download_loop, generation_loop
 from app.generation.service import reconcile_stuck as reconcile_stuck_generation
 from app.mcp_server import McpRootEntrypoint, build_mcp_app, start_mcp_session
@@ -40,8 +39,8 @@ from app.routers import (
     admin_mcp_deepseek,
     admin_mcp_diagrams,
     admin_mcp_docparse,
-    admin_mcp_info_reports,
     admin_mcp_douyin,
+    admin_mcp_info_reports,
     admin_mcp_keys,
     admin_mcp_knowledge,
     admin_mcp_knowledge_jobs,
@@ -72,10 +71,12 @@ from app.routers import (
     voice_rooms,
 )
 from app.seed import seed_admin, seed_desktop_tools, seed_skill_categories
+from app.services.client_meta import client_meta
 from app.services.desktop_tools import reconcile_stuck_downloads
-from app.services.external_mcp import cleanup_loop as external_mcp_cleanup_loop
 from app.services.docparse_retention import retention_loop as docparse_retention_loop
 from app.services.douyin_retention import retention_loop as douyin_retention_loop
+from app.services.external_mcp import cleanup_loop as external_mcp_cleanup_loop
+from app.services.gateway_rate_limit import GatewayRateLimitMiddleware
 from app.services.grok_oauth import cleanup_expired_oauth_states
 from app.services.info_loop import start_info_workers
 from app.services.info_public_gate import build_gate_dependency
@@ -84,14 +85,9 @@ from app.services.jobs import start_job_loops
 from app.services.knowledge_jobs import reconcile_stuck_jobs as reconcile_stuck_knowledge_jobs
 from app.services.knowledge_jobs import start_knowledge_job_workers
 from app.services.knowledge_retention import retention_loop as knowledge_retention_loop
-from app.services.client_meta import client_meta
-from app.services.gateway_rate_limit import GatewayRateLimitMiddleware
+from app.services.log_content import content_worker
 from app.services.mcp_logs import CallMeta, reset_call_meta, set_call_meta
 from app.services.permission_guard import require_admin_permission
-from app.services.log_content import content_worker
-from app.services.log_content_cleanup import cleanup_shutdown
-from app.services.log_content_migration import migration_shutdown
-from app.services.log_content_release import release_shutdown
 from app.services.security_audit import SecurityAuditMiddleware, audit_worker
 from app.services.security_retention import retention_loop as security_retention_loop
 from app.services.site_retention import retention_loop as site_retention_loop
@@ -190,9 +186,6 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             with content_worker():
                 yield
         finally:
-            await asyncio.to_thread(migration_shutdown)
-            await asyncio.to_thread(cleanup_shutdown)
-            await asyncio.to_thread(release_shutdown)
             for task in background_tasks:
                 task.cancel()
             for task in background_tasks:

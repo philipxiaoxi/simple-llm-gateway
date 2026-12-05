@@ -4,7 +4,14 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.clock import utcnow
-from app.models import DeepSeekWebSettings, KnowledgeBase, RequestLog, SkillClassificationSettings, UpstreamAccount, VoiceRoom
+from app.models import (
+    DeepSeekWebSettings,
+    KnowledgeBase,
+    RequestLog,
+    SkillClassificationSettings,
+    UpstreamAccount,
+    VoiceRoom,
+)
 from app.schemas import AccountUsageItemOut, AccountUsageOut
 from app.services.key_models import bound_accounts
 

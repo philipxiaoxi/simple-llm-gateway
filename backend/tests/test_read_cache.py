@@ -4,8 +4,9 @@ import threading
 import time
 
 import pytest
-from app.cache import TTLCache
 from fastapi.testclient import TestClient
+
+from app.cache import TTLCache
 
 
 class FakeClock:

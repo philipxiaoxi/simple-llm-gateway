@@ -11,9 +11,9 @@ import litellm
 
 litellm.drop_params = True
 
-from app.models import UpstreamAccount
-from app.providers import get_provider
-from app.services.reasoning import extract_reasoning_from_delta, extract_reasoning_text
+from app.models import UpstreamAccount  # noqa: E402  # 需在 litellm.drop_params 配置后导入
+from app.providers import get_provider  # noqa: E402
+from app.services.reasoning import extract_reasoning_from_delta, extract_reasoning_text  # noqa: E402
 
 
 def _passthrough_keys(body: dict[str, Any]) -> dict[str, Any]:
@@ -59,9 +59,7 @@ def flatten_tool_result_content(content: Any) -> str:
         for part in content:
             if isinstance(part, str):
                 texts.append(part)
-            elif isinstance(part, dict) and part.get("type") == "text":
-                texts.append(str(part.get("text") or ""))
-            elif isinstance(part, dict) and "text" in part:
+            elif isinstance(part, dict) and part.get("type") == "text" or isinstance(part, dict) and "text" in part:
                 texts.append(str(part.get("text") or ""))
         if texts:
             return "".join(texts)

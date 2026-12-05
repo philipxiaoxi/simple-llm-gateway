@@ -421,14 +421,13 @@ def test_responses_endpoint_stream(client: TestClient, auth_headers: dict[str, s
 
         return events()
 
-    with patch("app.services.proxy.call_responses", new=AsyncMock(side_effect=fake_stream)):
-        with client.stream(
-            "POST",
-            "/v1/responses",
-            headers={"Authorization": f"Bearer {key}"},
-            json={"model": "deepseek-chat", "stream": True, "input": "hi"},
-        ) as response:
-            text = "".join(response.iter_text())
+    with patch("app.services.proxy.call_responses", new=AsyncMock(side_effect=fake_stream)), client.stream(
+        "POST",
+        "/v1/responses",
+        headers={"Authorization": f"Bearer {key}"},
+        json={"model": "deepseek-chat", "stream": True, "input": "hi"},
+    ) as response:
+        text = "".join(response.iter_text())
     assert '"type": "response.output_text.delta"' in text
     assert '"type": "response.completed"' in text
     assert "你好" in text
@@ -559,22 +558,21 @@ def test_responses_tool_history_streams_via_chat(client: TestClient, auth_header
 
         return chunks()
 
-    with patch("app.services.proxy.call_chat", new=fake_chat):
-        with client.stream(
-            "POST",
-            "/v1/responses",
-            headers={"Authorization": f"Bearer {key}"},
-            json={
-                "model": "deepseek-chat",
-                "stream": True,
-                "input": [
-                    {"role": "user", "content": "读一下"},
-                    {"type": "function_call", "call_id": "call_prev", "name": "Read", "arguments": "{}"},
-                    {"type": "function_call_output", "call_id": "call_prev", "output": "ok"},
-                ],
-            },
-        ) as response:
-            text = "".join(response.iter_text())
+    with patch("app.services.proxy.call_chat", new=fake_chat), client.stream(
+        "POST",
+        "/v1/responses",
+        headers={"Authorization": f"Bearer {key}"},
+        json={
+            "model": "deepseek-chat",
+            "stream": True,
+            "input": [
+                {"role": "user", "content": "读一下"},
+                {"type": "function_call", "call_id": "call_prev", "name": "Read", "arguments": "{}"},
+                {"type": "function_call_output", "call_id": "call_prev", "output": "ok"},
+            ],
+        },
+    ) as response:
+        text = "".join(response.iter_text())
     assert '"type": "response.created"' in text
     assert '"type": "response.reasoning_summary_text.delta"' in text
     assert '"type": "response.output_text.delta"' in text

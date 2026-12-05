@@ -6,10 +6,10 @@ import re
 import shutil
 import tarfile
 import zipfile
+from collections.abc import Iterable
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Iterable
 from uuid import uuid4
 
 from sqlalchemy import func, select, update
@@ -18,8 +18,8 @@ from sqlalchemy.orm import Session
 from app.clock import SHANGHAI_TZ, utcnow
 from app.config import get_settings
 from app.models import Skill, SkillCategory, SkillClassificationSettings, UpstreamAccount
-from app.services.credentials import require_upstream_credential
 from app.services.bridge import call_chat
+from app.services.credentials import require_upstream_credential
 from app.services.model_caps import first_model_id
 
 DEFAULT_CATEGORY_KEYWORDS: dict[str, tuple[str, ...]] = {
@@ -607,10 +607,7 @@ def apply_ai_upload_stamp(
 ) -> None:
     """给 AI 临时 token 上传的 Skill 打【ai】+ 时间戳前缀，整批共用同一时间。"""
     moment = stamped_at or utcnow()
-    if moment.tzinfo is None:
-        moment_utc = moment.replace(tzinfo=timezone.utc)
-    else:
-        moment_utc = moment.astimezone(timezone.utc)
+    moment_utc = moment.replace(tzinfo=UTC) if moment.tzinfo is None else moment.astimezone(UTC)
     local = moment_utc.astimezone(SHANGHAI_TZ)
     name_ts = (
         f"{local.year}年{local.month}月{local.day}日 "
@@ -882,29 +879,28 @@ def _extract_zip(data: bytes) -> dict[str, bytes]:
 
 def _extract_tar(data: bytes) -> dict[str, bytes]:
     try:
-        archive = tarfile.open(fileobj=io.BytesIO(data), mode="r:*")
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as archive:
+            extracted: dict[str, bytes] = {}
+            total = 0
+            members = [member for member in archive.getmembers() if member.isfile()]
+            if len(members) > MAX_FILE_COUNT:
+                raise SkillError("压缩包内文件过多")
+            for member in members:
+                relative = _safe_relative_path(member.name)
+                if _should_skip(relative):
+                    continue
+                if member.size > MAX_FILE_BYTES:
+                    raise SkillError(f"{relative} 单个文件过大")
+                handle = archive.extractfile(member)
+                if handle is None:
+                    continue
+                payload = handle.read()
+                total += len(payload)
+                if total > MAX_EXTRACTED_BYTES:
+                    raise SkillError("压缩包解压后体积过大")
+                extracted[relative] = payload
     except tarfile.TarError as error:
         raise SkillError("无法解析 tar 压缩包") from error
-    extracted: dict[str, bytes] = {}
-    total = 0
-    with archive:
-        members = [member for member in archive.getmembers() if member.isfile()]
-        if len(members) > MAX_FILE_COUNT:
-            raise SkillError("压缩包内文件过多")
-        for member in members:
-            relative = _safe_relative_path(member.name)
-            if _should_skip(relative):
-                continue
-            if member.size > MAX_FILE_BYTES:
-                raise SkillError(f"{relative} 单个文件过大")
-            handle = archive.extractfile(member)
-            if handle is None:
-                continue
-            payload = handle.read()
-            total += len(payload)
-            if total > MAX_EXTRACTED_BYTES:
-                raise SkillError("压缩包解压后体积过大")
-            extracted[relative] = payload
     return extracted
 
 

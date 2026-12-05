@@ -78,7 +78,7 @@ def rest_create(
     diagram_type: str = "architecture",
     quality: str = "showcase",
     activate: bool = True,
-) -> "object":
+) -> object:
     return client.post(
         "/v1/diagrams",
         headers={"Authorization": f"Bearer {key}"},
@@ -479,7 +479,7 @@ def test_diagram_schema_tool_and_rest(client: TestClient, auth_headers: dict[str
     assert body["guide"]["workflow"][1].startswith("主路径保持单调")
     assert body["formats"]["workflow"]["example"]["lanes"][1]["id"] == "fail"
     assert "workflow" in body["guide"]["choose_type"]
-    assert "https://github.com/tt-a1i/archify" == body["guide"]["source"]
+    assert body["guide"]["source"] == "https://github.com/tt-a1i/archify"
 
     workflow = client.get("/v1/diagrams/schema", headers=headers, params={"type": "workflow"})
     assert set(workflow.json()["formats"]) == {"workflow"}

@@ -113,7 +113,7 @@ def parse_result_sentence(event: dict[str, Any]) -> tuple[str, bool, int | None,
 def parse_usage_seconds(event: dict[str, Any]) -> int | None:
     usage = (event.get("payload") or {}).get("usage") or {}
     duration = usage.get("duration")
-    return int(duration) if isinstance(duration, (int, float)) else None
+    return int(duration) if isinstance(duration, int | float) else None
 
 
 class VoiceAsrSession:
@@ -173,7 +173,7 @@ class VoiceAsrSession:
                 connect(self.ws_url, additional_headers=headers, max_size=2**22, ping_interval=20, ping_timeout=20),
                 timeout=CONNECT_TIMEOUT_SECONDS,
             )
-        except asyncio.TimeoutError as exc:
+        except TimeoutError as exc:
             raise AsrError("连接语音识别服务超时", code="ASR_UNAVAILABLE", detail=str(exc)) from exc
         except Exception as exc:  # websockets 的异常类型较多，这里统一转成业务错误
             raise AsrError(
@@ -196,7 +196,7 @@ class VoiceAsrSession:
 
         try:
             await asyncio.wait_for(self._started.wait(), timeout=TASK_STARTED_TIMEOUT_SECONDS)
-        except asyncio.TimeoutError as exc:
+        except TimeoutError as exc:
             raise AsrError(
                 "语音识别服务未响应 task-started", code="ASR_FAILED", detail=str(exc)
             ) from exc
@@ -243,7 +243,7 @@ class VoiceAsrSession:
     async def _read_loop(self) -> None:
         try:
             async for raw in self._ws:
-                if isinstance(raw, (bytes, bytearray)):
+                if isinstance(raw, bytes | bytearray):
                     continue
                 try:
                     event = json.loads(raw)

@@ -205,7 +205,7 @@ async def polish_text(
             ),
             timeout=effective_timeout,
         )
-    except asyncio.TimeoutError:
+    except TimeoutError:
         return PolishResult(
             status="failed",
             text=source,

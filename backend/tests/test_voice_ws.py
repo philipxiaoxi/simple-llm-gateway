@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from app.db import get_session_factory
-from app.models import VoiceEvent, VoiceSegment, VoiceRoom
+from app.models import VoiceEvent, VoiceRoom, VoiceSegment
 from app.routers.voice_rooms import mint_room_token
 from app.services import voice_asr
 from app.services.voice_hub import voice_hub
@@ -34,7 +34,7 @@ class FakeAsrSocket:
         self.closed = False
 
     async def send(self, payload: Any) -> None:
-        if isinstance(payload, (bytes, bytearray)):
+        if isinstance(payload, bytes | bytearray):
             self.sent_bytes.append(bytes(payload))
             return
         frame = json.loads(payload)
@@ -64,7 +64,7 @@ class FakeAsrSocket:
             )
             await self._queue.put(json.dumps({"header": {"event": "task-finished"}, "payload": {}}))
 
-    def __aiter__(self) -> "FakeAsrSocket":
+    def __aiter__(self) -> FakeAsrSocket:
         return self
 
     async def __anext__(self) -> str:
@@ -105,9 +105,8 @@ def _make_room(client: TestClient, headers: dict[str, str], **overrides) -> dict
 
 def test_phone_socket_rejects_bad_token(client: TestClient, auth_headers: dict[str, str]) -> None:
     room = _make_room(client, auth_headers)
-    with pytest.raises(WebSocketDisconnect) as excinfo:
-        with client.websocket_connect(f"/api/voice/rooms/{room['roomId']}/phone?token=garbage") as ws:
-            ws.receive_text()
+    with pytest.raises(WebSocketDisconnect) as excinfo, client.websocket_connect(f"/api/voice/rooms/{room['roomId']}/phone?token=garbage") as ws:
+        ws.receive_text()
     assert excinfo.value.code == 1008
 
 
@@ -115,28 +114,25 @@ def test_phone_socket_rejects_token_of_other_room(client: TestClient, auth_heade
     room = _make_room(client, auth_headers)
     other = _make_room(client, auth_headers, name="另一个")
     token = mint_room_token(room_id=other["roomId"], role="phone", client_uid="p1", ttl_seconds=60)
-    with pytest.raises(WebSocketDisconnect) as excinfo:
-        with client.websocket_connect(f"/api/voice/rooms/{room['roomId']}/phone?token={token}") as ws:
-            ws.receive_text()
+    with pytest.raises(WebSocketDisconnect) as excinfo, client.websocket_connect(f"/api/voice/rooms/{room['roomId']}/phone?token={token}") as ws:
+        ws.receive_text()
     assert excinfo.value.code == 1008
 
 
 def test_phone_socket_rejects_desktop_token(client: TestClient, auth_headers: dict[str, str]) -> None:
     room = _make_room(client, auth_headers)
     token = mint_room_token(room_id=room["roomId"], role="desktop", client_uid="d1", ttl_seconds=60)
-    with pytest.raises(WebSocketDisconnect) as excinfo:
-        with client.websocket_connect(f"/api/voice/rooms/{room['roomId']}/phone?token={token}") as ws:
-            ws.receive_text()
+    with pytest.raises(WebSocketDisconnect) as excinfo, client.websocket_connect(f"/api/voice/rooms/{room['roomId']}/phone?token={token}") as ws:
+        ws.receive_text()
     assert excinfo.value.code == 1008
 
 
 def test_phone_socket_requires_hello_first(client: TestClient, auth_headers: dict[str, str]) -> None:
     room = _make_room(client, auth_headers)
     token = mint_room_token(room_id=room["roomId"], role="phone", client_uid="p1", ttl_seconds=60)
-    with pytest.raises(WebSocketDisconnect) as excinfo:
-        with client.websocket_connect(f"/api/voice/rooms/{room['roomId']}/phone?token={token}") as ws:
-            ws.send_text(json.dumps({"type": "start"}))
-            ws.receive_text()
+    with pytest.raises(WebSocketDisconnect) as excinfo, client.websocket_connect(f"/api/voice/rooms/{room['roomId']}/phone?token={token}") as ws:
+        ws.send_text(json.dumps({"type": "start"}))
+        ws.receive_text()
     assert excinfo.value.code == 1008
 
 
@@ -265,18 +261,16 @@ def test_full_audio_round_trip(client: TestClient, auth_headers: dict[str, str],
 
 def test_desktop_socket_rejects_bad_register(client: TestClient, auth_headers: dict[str, str]) -> None:
     room = _make_room(client, auth_headers)
-    with pytest.raises(WebSocketDisconnect) as excinfo:
-        with client.websocket_connect("/api/voice/desktop/connect") as ws:
-            ws.send_text(json.dumps({"type": "register", "roomId": room["roomId"], "token": "bad"}))
-            ws.receive_text()
+    with pytest.raises(WebSocketDisconnect) as excinfo, client.websocket_connect("/api/voice/desktop/connect") as ws:
+        ws.send_text(json.dumps({"type": "register", "roomId": room["roomId"], "token": "bad"}))
+        ws.receive_text()
     assert excinfo.value.code == 1008
 
 
 def test_desktop_socket_requires_register_first(client: TestClient, auth_headers: dict[str, str]) -> None:
-    with pytest.raises(WebSocketDisconnect) as excinfo:
-        with client.websocket_connect("/api/voice/desktop/connect") as ws:
-            ws.send_text(json.dumps({"type": "ping"}))
-            ws.receive_text()
+    with pytest.raises(WebSocketDisconnect) as excinfo, client.websocket_connect("/api/voice/desktop/connect") as ws:
+        ws.send_text(json.dumps({"type": "ping"}))
+        ws.receive_text()
     assert excinfo.value.code == 1008
 
 

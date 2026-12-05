@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 from app.clock import utcnow
 from app.config import get_settings
@@ -22,13 +22,12 @@ def get_upstream_credential(account: UpstreamAccount, allow_expired: bool = Fals
         return decrypt_secret(account.api_key_encrypted, settings.app_secret_key)
 
     token = account.oauth_token
-    if token is not None:
-        if (
-            allow_expired
-            or token.expires_at is None
-            or token.expires_at > utcnow() + timedelta(seconds=30)
-        ):
-            return decrypt_secret(token.access_token_encrypted, settings.app_secret_key)
+    if token is not None and (
+        allow_expired
+        or token.expires_at is None
+        or token.expires_at > utcnow() + timedelta(seconds=30)
+    ):
+        return decrypt_secret(token.access_token_encrypted, settings.app_secret_key)
     if account.api_key_encrypted:
         return decrypt_secret(account.api_key_encrypted, settings.app_secret_key)
     return None

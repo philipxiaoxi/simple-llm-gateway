@@ -2,7 +2,6 @@ import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-quer
 import { ArrowUp, RefreshCw } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { LogContentMigrationCard } from '../components/LogContentMigrationCard'
 import { Pagination } from '../components/Pagination'
 import { Badge, Button, Card, Field, Input, Select } from '../components/ui'
 import { api, type LogItem } from '../lib/api'
@@ -255,8 +254,6 @@ export function LogsPage() {
           刷新
         </Button>
       </div>
-
-      {me && isAdmin ? <LogContentMigrationCard key={me.username} username={me.username} /> : null}
 
       <Card className="grid grid-cols-2 gap-3 lg:flex lg:flex-nowrap lg:items-end">
         <div className="col-span-2 min-w-0 lg:min-w-48 lg:flex-1">

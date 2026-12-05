@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import os
 import sqlite3
@@ -64,6 +65,15 @@ def archive_path() -> Path:
     if archive == source or source.exists() and archive.exists() and archive.samefile(source):
         raise ValueError("Request content database must be separate from the main database.")
     return archive
+
+
+def legacy_content_archived() -> bool:
+    """Check the durable cutover marker left by the one-time content migration."""
+    checkpoint = archive_path().with_name(f"{archive_path().name}.migration.json")
+    try:
+        return json.loads(checkpoint.read_text(encoding="utf-8")).get("state") == "completed"
+    except (OSError, ValueError):
+        return False
 
 
 @contextmanager

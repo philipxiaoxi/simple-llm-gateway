@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import shutil
@@ -267,10 +268,8 @@ async def stop_download(db: Session, item: DesktopTool) -> None:
     _stopped.add(item.id)
     process = _processes.get(item.id)
     if process is not None and process.returncode is None:
-        try:
+        with contextlib.suppress(ProcessLookupError):
             process.kill()
-        except ProcessLookupError:
-            pass
     run_id = _run_ids.get(item.id)
     if run_id:
         append_run_log(run_id, item.id, "已请求停止，正在终止脚本…")
@@ -317,7 +316,7 @@ async def _run(item_id: int, run_id: int, tool_id: str, platform: str, script: P
 
             try:
                 await asyncio.wait_for(consume(), timeout=get_settings().tools_download_timeout_seconds)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 process.kill()
                 await process.wait()
                 lines.append("执行超时")

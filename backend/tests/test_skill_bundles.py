@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import io
 import zipfile
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import jwt
 from fastapi.testclient import TestClient
@@ -166,7 +166,7 @@ def test_bundle_download_token(client: TestClient, auth_headers: dict[str, str])
         assert "pack-alpha/SKILL.md" in archive.namelist()
 
     settings = get_settings()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
     def make_token(*, expires_at, version: int, scope: str = "skill_bundle", bid: int = bundle_id) -> str:
         return jwt.encode(

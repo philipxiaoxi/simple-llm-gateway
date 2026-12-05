@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import uuid
 from collections.abc import AsyncIterator
@@ -167,7 +168,7 @@ class LocalAgentRelay:
             status_code, response_headers = payload
             response_started = True
             return StreamingResponse(self._stream_response(connection, request_id, pending), status_code=status_code, headers=response_headers)
-        except (asyncio.TimeoutError, RuntimeError) as error:
+        except (TimeoutError, RuntimeError) as error:
             return JSONResponse(status_code=504, content={"error": {"message": f"Agent 响应超时: {error}"}})
         finally:
             if not response_started:
@@ -181,16 +182,12 @@ class LocalAgentRelay:
                 event_type, payload = await asyncio.wait_for(pending.events.get(), timeout=120)
                 if event_type == "response-body":
                     yield payload
-                elif event_type == "response-end":
-                    return
-                elif event_type == "error":
+                elif event_type == "response-end" or event_type == "error":
                     return
         finally:
             connection.pending.pop(request_id, None)
-            try:
+            with contextlib.suppress(RuntimeError):
                 await connection.send_json({"type": "cancel", "requestId": request_id})
-            except RuntimeError:
-                pass
 
 
 local_agent_relay = LocalAgentRelay()

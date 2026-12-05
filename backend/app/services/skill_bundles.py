@@ -51,10 +51,7 @@ def member_count(db: Session, bundle_id: int) -> int:
 def bundle_to_dict(bundle: SkillBundle, *, count: int | None = None, db: Session | None = None) -> dict:
     total = count
     if total is None:
-        if db is None:
-            total = 0
-        else:
-            total = member_count(db, bundle.id)
+        total = 0 if db is None else member_count(db, bundle.id)
     return {
         "id": bundle.id,
         "name": bundle.name,

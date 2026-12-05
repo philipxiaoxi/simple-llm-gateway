@@ -53,7 +53,7 @@ VISION_MARKERS = (
     "gemini-2",
     "gemini-3",
 )
-_CACHE: tuple[datetime, "CatalogIndex", bool] | None = None
+_CACHE: tuple[datetime, CatalogIndex, bool] | None = None
 
 
 @dataclass(frozen=True)
@@ -647,7 +647,7 @@ def _string_tuple(value: Any, default: tuple[str, ...] | None) -> tuple[str, ...
     if isinstance(value, str):
         text = value.strip()
         return (text,) if text else default
-    if isinstance(value, (list, tuple)):
+    if isinstance(value, list | tuple):
         items: list[str] = []
         for item in value:
             text = str(item).strip()

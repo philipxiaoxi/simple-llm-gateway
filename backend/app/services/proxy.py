@@ -20,14 +20,12 @@ from app.db import get_session_factory
 from app.errors import protocol_error
 from app.models import ApiKey, RequestLog, UpstreamAccount
 from app.providers import get_provider
-from app.services.client_meta import client_meta, lookup_ip_location
-from app.services.log_content import enqueue_content, remember_replay, replay_for_calls
-from app.services.key_models import ModelResolution, build_model_catalog
-from app.services.model_caps import serialize_record
 from app.services.bridge import (
     AnthropicStreamTranslator,
     ResponsesStreamCollector,
     ResponsesStreamTranslator,
+    _dump_model,
+    _passthrough_keys,
     anthropic_extra_to_openai,
     anthropic_to_openai_messages,
     call_chat,
@@ -39,24 +37,23 @@ from app.services.bridge import (
     extract_reasoning_from_openai_chunk,
     extract_text_from_openai_chunk,
     extract_usage,
-    promote_reasoning_to_content,
-    _dump_model,
     input_to_messages,
     messages_need_reasoning_replay,
-    pick_usage_from_chunk,
     openai_response_to_anthropic,
+    pick_usage_from_chunk,
     prepare_credential,
+    promote_reasoning_to_content,
     reasoning_map_from_responses_payload,
+    responses_event_to_dict,
     responses_extra_passthrough,
     responses_extra_to_chat,
-    responses_event_to_dict,
     responses_payload_to_dict,
     responses_sse,
     sanitize_responses_input,
     sse_event,
     stream_openai_chunks,
-    _passthrough_keys,
 )
+from app.services.client_meta import client_meta, lookup_ip_location
 from app.services.conversation import (
     conversation_fingerprint,
     extract_session_key,
@@ -64,14 +61,17 @@ from app.services.conversation import (
 )
 from app.services.credentials import CredentialError
 from app.services.header_spoof import spoof_identity
+from app.services.key_models import ModelResolution, build_model_catalog
+from app.services.log_content import enqueue_content, remember_replay, replay_for_calls
+from app.services.model_caps import serialize_record
 from app.services.reasoning import (
     inject_reasoning_into_messages,
     merge_reasoning_maps,
-    tool_call_ids_from_message,
     reasoning_map_from_anthropic_content,
     reasoning_map_from_anthropic_messages,
     reasoning_map_from_messages,
     reasoning_map_from_openai_payload,
+    tool_call_ids_from_message,
 )
 
 
@@ -1000,8 +1000,10 @@ def _stream_anthropic_passthrough(
         response_body: Any = None
         usage: tuple[int | None, int | None, int | None] = (None, None, None)
         try:
-            async with httpx.AsyncClient(timeout=timeout) as client:
-                async with client.stream("POST", url, headers=headers, json=body) as response:
+            async with (
+                httpx.AsyncClient(timeout=timeout) as client,
+                client.stream("POST", url, headers=headers, json=body) as response,
+            ):
                     http_status = response.status_code
                     if response.status_code >= 400:
                         raw = await response.aread()

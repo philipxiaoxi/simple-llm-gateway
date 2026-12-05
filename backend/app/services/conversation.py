@@ -213,7 +213,7 @@ def message_fingerprint(message: dict[str, Any]) -> tuple[str, str]:
 
 def common_prefix_len(stored: list[dict[str, Any]], inbound: list[dict[str, Any]]) -> int:
     length = 0
-    for left, right in zip(stored, inbound):
+    for left, right in zip(stored, inbound, strict=False):
         if message_fingerprint(left) != message_fingerprint(right):
             break
         length += 1
