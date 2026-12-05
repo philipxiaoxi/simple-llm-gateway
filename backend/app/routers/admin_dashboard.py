@@ -4,7 +4,7 @@ import math
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import and_, case, func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session, joinedload
 
 from app.clock import SHANGHAI_TZ
@@ -100,7 +100,7 @@ def _leaderboard_top(db: Session, limit: int = 3) -> list[DashboardLeaderboardTo
         (item for item in items if isinstance(item, dict)),
         key=lambda item: (
             item.get("rank") is None,
-            item.get("rank") if isinstance(item.get("rank"), (int, float)) else 10**9,
+            item.get("rank") if isinstance(item.get("rank"), int | float) else 10**9,
             -(item.get("score") or 0),
         ),
     )

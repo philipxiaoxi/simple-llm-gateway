@@ -6,6 +6,8 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Upload
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.capabilities.docparse.convert import convert_bytes, markdown_source_name
+from app.capabilities.docparse.errors import DocParseError
 from app.clock import utcnow
 from app.config import get_settings
 from app.db import get_db
@@ -21,8 +23,6 @@ from app.schemas import (
 )
 from app.services import knowledge_jobs
 from app.services.knowledge import KnowledgeError
-from app.capabilities.docparse.convert import convert_bytes, markdown_source_name
-from app.capabilities.docparse.errors import DocParseError
 from app.services.knowledge.text_files import clean_source_name, decode_text, is_office_file, is_text_file
 
 router = APIRouter(

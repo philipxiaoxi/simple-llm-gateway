@@ -27,7 +27,6 @@ from app.services.account_refs import collect_account_usage, detach_account_refs
 from app.services.account_transfer import export_accounts, import_accounts
 from app.services.header_spoof import default_header_spoof, normalize_header_spoof
 from app.services.key_models import ensure_account_prefix, normalize_model_prefix, unbind_account_keys
-from app.services.permission_guard import has_permission, permission_denied, permissions_for_admin
 from app.services.model_caps import (
     LOCAL_MODEL_SOURCES,
     apply_model_override,
@@ -37,6 +36,7 @@ from app.services.model_caps import (
     parse_model_records,
     serialize_record,
 )
+from app.services.permission_guard import has_permission, permission_denied, permissions_for_admin
 from app.services.probe import list_account_models, probe_account
 from app.services.quota import refresh_quota
 

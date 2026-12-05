@@ -590,7 +590,7 @@ def gate_cookie_name(site: Site) -> str:
 
 def gate_cookie_value(site: Site) -> str:
     secret = get_settings().app_secret_key.encode("utf-8")
-    message = f"{site.id}:{site.access_token_hash or ''}".encode("utf-8")
+    message = f"{site.id}:{site.access_token_hash or ''}".encode()
     return hmac.new(secret, message, hashlib.sha256).hexdigest()
 
 

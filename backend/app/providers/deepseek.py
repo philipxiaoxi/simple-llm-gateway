@@ -30,9 +30,9 @@ def parse_deepseek_balances(raw: dict[str, Any]) -> list[dict[str, Any]]:
         except (TypeError, ValueError):
             continue
 
-        def money_field(field_name: str) -> float:
+        def money_field(field_name: str, source: dict[str, Any] = entry) -> float:
             try:
-                return float(entry.get(field_name) or 0)
+                return float(source.get(field_name) or 0)
             except (TypeError, ValueError):
                 return 0.0
 

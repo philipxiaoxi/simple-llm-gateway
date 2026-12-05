@@ -18,7 +18,7 @@ from app.schemas import (
     RoleUpdate,
 )
 from app.services.client_meta import client_meta
-from app.services.permission_guard import has_permission, permissions_for_admin, parse_permissions
+from app.services.permission_guard import has_permission, parse_permissions, permissions_for_admin
 from app.services.security_audit import enqueue_login_event
 
 router = APIRouter(prefix="/api/admin", tags=["admin-roles"])

@@ -64,7 +64,7 @@ def coerce_source(value: Any) -> Any:
             return json.loads(text)
         except json.JSONDecodeError as error:
             raise DiagramError("source 不是合法 JSON") from error
-    if isinstance(value, (dict, list)):
+    if isinstance(value, dict | list):
         return value
     raise DiagramError("source 必须是 JSON 对象或字符串")
 

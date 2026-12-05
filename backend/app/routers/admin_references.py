@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from typing import Any
-
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
@@ -10,8 +9,8 @@ from sqlalchemy.orm import Session
 
 from app.capabilities.reference.assets import create_asset, delete_asset, parse_local_id
 from app.capabilities.reference.catalog import ReferenceCatalog, resolve_file
-from app.capabilities.reference.images import cached_image, image_token, image_token_valid, safe_image_path
 from app.capabilities.reference.errors import ReferenceError
+from app.capabilities.reference.images import cached_image, image_token_valid, safe_image_path
 from app.capabilities.reference.source import SCOPES, get_source
 from app.capabilities.reference.specs import COSTUME, HANDDRAW, PORTRAIT, POSE, ReferenceSpec
 from app.db import get_db

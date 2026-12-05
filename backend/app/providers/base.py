@@ -12,7 +12,13 @@ from app.config import get_settings
 from app.models import UpstreamAccount
 from app.services.credentials import get_upstream_credential, require_upstream_credential
 from app.services.header_spoof import spoof_headers
-from app.services.model_caps import dump_model_records, enrich_model_records, extract_model_entries, load_catalog_index, serialize_record
+from app.services.model_caps import (
+    dump_model_records,
+    enrich_model_records,
+    extract_model_entries,
+    load_catalog_index,
+    serialize_record,
+)
 
 GENERIC_QUOTA_UNSUPPORTED = "通用供应商不支持查询余额"
 

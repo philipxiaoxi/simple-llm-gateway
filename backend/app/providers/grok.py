@@ -11,7 +11,6 @@ from app.models import UpstreamAccount
 from app.providers.base import OpenAICompatibleProvider, QuotaItem, QuotaView, quota_error_view, quota_http_timeout
 from app.services.grok_oauth import refresh_if_needed
 
-
 XAI_CLI_USER_URL = "https://cli-chat-proxy.grok.com/v1/user"
 GROK_WEEKLY_BILLING_URL = "https://cli-chat-proxy.grok.com/v1/billing?format=credits"
 

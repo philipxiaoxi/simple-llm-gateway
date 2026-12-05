@@ -16,12 +16,12 @@ from app.models import GatewayAgent, GatewayAgentRoute, UpstreamAccount
 from app.providers import get_provider
 from app.services.account_refs import detach_account_refs
 from app.services.key_models import ensure_account_prefix, unbind_account_keys
-from app.services.model_caps import parse_model_records, serialize_record
 from app.services.local_agent_relay import (
     AgentConnection,
     local_agent_relay,
     parse_agent_registration,
 )
+from app.services.model_caps import parse_model_records, serialize_record
 
 router = APIRouter(tags=["local-agent"])
 LOCAL_RELAY_BASE_URL = "http://127.0.0.1:8000"

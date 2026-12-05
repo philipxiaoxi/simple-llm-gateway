@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import jwt
 from fastapi import Depends, Header, HTTPException
@@ -15,7 +15,7 @@ from app.models import Admin, ApiKey, ApiKeyAccount
 
 def create_access_token(admin: Admin) -> str:
     settings = get_settings()
-    expire = datetime.now(timezone.utc) + timedelta(days=settings.jwt_expire_days)
+    expire = datetime.now(UTC) + timedelta(days=settings.jwt_expire_days)
     payload = {
         "sub": admin.username,
         "ver": int(admin.token_version or 0),

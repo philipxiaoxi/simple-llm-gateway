@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import shutil
@@ -131,13 +132,11 @@ def _run_cli(diagram_type: str, source_path: Path, out_path: Path, quality: str,
 
     try:
         stdout, stderr = process.communicate(timeout=max(1, int(settings.diagram_render_timeout_seconds)))
-    except subprocess.TimeoutExpired:
-        try:
+    except subprocess.TimeoutExpired as error:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(os.getpgid(process.pid), signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
         process.wait()
-        raise DiagramError("渲染超时", status_code=504, error_type="diagram_render_timeout")
+        raise DiagramError("渲染超时", status_code=504, error_type="diagram_render_timeout") from error
     return process.returncode, stdout or "", stderr or ""
 
 
@@ -169,7 +168,7 @@ def _render_sync(diagram_type: str, source_text: str, quality: str) -> RenderOut
 async def render_diagram(diagram_type: str, source: Any, quality: str) -> RenderOutcome:
     diagram_type = normalize_type(diagram_type)
     quality = normalize_quality(quality)
-    if not isinstance(source, (dict, list)):
+    if not isinstance(source, dict | list):
         raise DiagramError("source 必须是 JSON 对象")
     source_text = json.dumps(source, ensure_ascii=False)
     settings = get_settings()

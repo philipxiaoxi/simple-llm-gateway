@@ -6,7 +6,8 @@ from fastapi import APIRouter, BackgroundTasks, Body, Depends, File, Form, Heade
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
-from app.capabilities.site import hosting, sites as service
+from app.capabilities.site import hosting
+from app.capabilities.site import sites as service
 from app.capabilities.site.errors import SiteError
 from app.db import get_db
 from app.services.mcp_auth import allowed_capability_ids, get_mcp_key_from_headers

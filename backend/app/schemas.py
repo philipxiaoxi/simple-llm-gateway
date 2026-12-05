@@ -739,7 +739,7 @@ class SkillOut(BaseModel):
 class SkillDetailOut(SkillOut):
     skill_md: str
     files: list[SkillFileOut] = Field(default_factory=list)
-    analysis: "SkillAnalysisOut | None" = None
+    analysis: SkillAnalysisOut | None = None
     analysis_generated_at: datetime | None = None
 
 

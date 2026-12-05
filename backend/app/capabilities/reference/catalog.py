@@ -8,8 +8,8 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from app.capabilities.reference.assets import file_for, list_assets, local_id, to_record
-from app.capabilities.reference.images import image_token
 from app.capabilities.reference.errors import ReferenceError
+from app.capabilities.reference.images import image_token
 from app.capabilities.reference.source import SCOPES, ReferenceRecord, ReferenceSource
 from app.capabilities.reference.specs import ReferenceSpec
 from app.config import get_settings

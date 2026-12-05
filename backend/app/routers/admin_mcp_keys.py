@@ -12,9 +12,9 @@ from app.deps import get_current_admin
 from app.models import AssistantIdentity, McpKey
 from app.schemas import McpCapabilityConfigUpdate, McpKeyCapabilitiesUpdate, McpKeyCreate, McpKeyOut, McpKeyUpdate
 from app.services.external_mcp import catalog as external_catalog
+from app.services.gateway_rate_limit import gateway_limiter, invalidate_gateway_key
 from app.services.mcp_auth import allowed_capability_ids, create_mcp_key_record, replace_mcp_key_capabilities
 from app.services.mcp_key_config import all_capability_configs, set_capability_config
-from app.services.gateway_rate_limit import gateway_limiter, invalidate_gateway_key
 
 router = APIRouter(prefix="/api/admin/mcp/keys", tags=["admin-mcp-keys"], dependencies=[Depends(get_current_admin)])
 

@@ -145,9 +145,8 @@ def _ensure_knowledge_fts(engine: Engine) -> None:
                     text("ALTER TABLE knowledge_bases ADD COLUMN scope VARCHAR(16) DEFAULT 'public' NOT NULL")
                 )
         doc_columns = {row[1] for row in connection.execute(text("PRAGMA table_info(knowledge_documents)"))}
-        if doc_columns:
-            if "content_hash" not in doc_columns:
-                connection.execute(text("ALTER TABLE knowledge_documents ADD COLUMN content_hash VARCHAR(64)"))
+        if doc_columns and "content_hash" not in doc_columns:
+            connection.execute(text("ALTER TABLE knowledge_documents ADD COLUMN content_hash VARCHAR(64)"))
 
 
 def _ensure_columns(engine: Engine) -> None:
@@ -1078,10 +1077,8 @@ def _ensure_api_keys_account_id_nullable(engine: Engine) -> None:
         cursor.execute("PRAGMA foreign_keys=ON")
         cursor.close()
     except Exception:
-        try:
+        with contextlib.suppress(Exception):
             raw_connection.rollback()
-        except Exception:
-            pass
         raise
     finally:
         raw_connection.close()
@@ -1177,10 +1174,8 @@ def _ensure_request_logs_have_no_parent_fks(engine: Engine) -> None:
         cursor.execute("PRAGMA foreign_keys=ON")
         cursor.close()
     except Exception:
-        try:
+        with contextlib.suppress(Exception):
             raw_connection.rollback()
-        except Exception:
-            pass
         raise
     finally:
         raw_connection.close()

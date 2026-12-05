@@ -248,8 +248,8 @@ class DiagramProvider:
             requested = payload.get("type")
             try:
                 return diagram_schema(None if requested in (None, "") else str(requested))
-            except ValueError:
-                raise DiagramError(f"type 必须是 {', '.join(renderer.DIAGRAM_TYPES)} 之一")
+            except ValueError as error:
+                raise DiagramError(f"type 必须是 {', '.join(renderer.DIAGRAM_TYPES)} 之一") from error
         if operation in {"create", "diagram_create"}:
             return await service.create_diagram(
                 ctx.db,

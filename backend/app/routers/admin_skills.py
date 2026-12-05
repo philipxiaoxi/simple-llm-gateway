@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from collections import Counter
-from datetime import datetime, timedelta, timezone
 import json
+from collections import Counter
+from datetime import UTC, datetime, timedelta
 from urllib.parse import quote
 
 import jwt
@@ -15,46 +15,46 @@ from app.clock import utcnow
 from app.config import get_settings
 from app.db import get_db
 from app.deps import get_current_admin
-from app.models import Admin, Skill, SkillClassificationSettings, UpstreamAccount
+from app.models import Admin, Skill, UpstreamAccount
 from app.schemas import (
+    SkillAnalysisOut,
     SkillCategoryCreate,
     SkillCategoryListOut,
     SkillCategoryManageOut,
     SkillCategoryOut,
     SkillCategoryUpdate,
+    SkillClassificationSettingsOut,
+    SkillClassificationSettingsUpdate,
     SkillDetailOut,
     SkillListOut,
     SkillOut,
     SkillSkippedOut,
     SkillUpdate,
     SkillUploadOut,
-    SkillAnalysisOut,
-    SkillClassificationSettingsOut,
-    SkillClassificationSettingsUpdate,
 )
 from app.services.skills import (
     MAX_FILE_COUNT,
     MAX_UPLOAD_BYTES,
     SkillError,
     UploadedFile,
+    analyze_skill_with_gateway,
     apply_ai_upload_stamp,
     build_skill_zip,
-    analyze_skill_with_gateway,
     category_to_dict,
     classify_with_gateway,
     create_skill_category,
     delete_skill_category,
     delete_skill_files,
+    get_classification_settings,
     import_uploaded_files,
     list_category_names,
     list_category_rules,
     list_managed_categories,
-    get_classification_settings,
     list_skill_files,
     normalize_category,
     persist_parsed_skills,
-    replace_skill_with_parsed,
     read_skill_file,
+    replace_skill_with_parsed,
     skill_to_dict,
     update_skill_category,
 )
@@ -358,7 +358,7 @@ def create_upload_url(
     admin: Admin = Depends(get_current_admin),
 ) -> dict:
     """签发一条公开的短期上传链接，供用户复制上传指令后交给 AI 打包上传。"""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     settings = get_settings()
     ttl = settings.transfer_token_ttl_seconds
     token = jwt.encode(
@@ -386,7 +386,7 @@ def create_download_url(
 ) -> dict:
     """签发一条公开的短期下载链接，供用户复制安装指令后交给 AI 下载。"""
     item = _get_skill(db, skill_id)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     settings = get_settings()
     ttl = settings.transfer_token_ttl_seconds
     token = jwt.encode(

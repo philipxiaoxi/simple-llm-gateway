@@ -7,7 +7,6 @@ import httpx
 from app.models import UpstreamAccount
 from app.providers.base import OpenAICompatibleProvider, QuotaItem, QuotaView, quota_error_view, quota_http_timeout
 
-
 OPENCODE_GO_WINDOWS: tuple[tuple[str, str, float], ...] = (
     ("rolling", "5 小时限额", 12.0),
     ("weekly", "周限制", 30.0),

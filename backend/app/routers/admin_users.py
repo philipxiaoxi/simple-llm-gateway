@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session
 
 from app.config import INSECURE_ADMIN_PASSWORDS, MIN_ADMIN_PASSWORD_LENGTH
 from app.crypto import hash_password

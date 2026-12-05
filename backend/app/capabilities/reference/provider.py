@@ -10,11 +10,11 @@ import asyncio
 from typing import Any
 
 from app.capabilities.base import CallContext, CapabilitySpec, McpToolDef
-from app.capabilities.reference.errors import ReferenceError
-from app.config import get_settings
 from app.capabilities.reference.catalog import ReferenceCatalog
+from app.capabilities.reference.errors import ReferenceError
 from app.capabilities.reference.source import ATTRIBUTION, get_source
 from app.capabilities.reference.specs import ReferenceSpec
+from app.config import get_settings
 
 SCOPES = ("all", "featured", "curated", "hot")
 

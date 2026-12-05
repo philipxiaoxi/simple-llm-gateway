@@ -12,10 +12,11 @@ from fastapi import APIRouter, Body, Depends, File, HTTPException, Query, Upload
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
+from app.capabilities.generation.prompt_optimize import PromptOptimizeError
+from app.capabilities.generation.prompt_optimize import optimize_prompt as run_optimize
 from app.clock import utcnow
 from app.db import get_db
 from app.deps import get_current_admin
-from app.capabilities.generation.prompt_optimize import PromptOptimizeError, optimize_prompt as run_optimize
 from app.generation import service, storage
 from app.info.tokens import media_id_from_token
 from app.models import Admin, GenerationAsset, GenerationTask

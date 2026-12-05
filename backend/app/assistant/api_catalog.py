@@ -584,13 +584,12 @@ def _page_for_path(path: str) -> dict[str, str] | None:
     best: dict[str, str] | None = None
     for item in PAGE_DIRECTORY:
         prefix = item["path"]
+        if prefix == "/" and path == "/":
+            return dict(item)
         if prefix == "/":
-            if path == "/":
-                return dict(item)
             continue
-        if path == prefix or path.startswith(prefix + "/"):
-            if best is None or len(prefix) > len(best["path"]):
-                best = item
+        if (path == prefix or path.startswith(prefix + "/")) and (best is None or len(prefix) > len(best["path"])):
+            best = item
     return dict(best) if best is not None else None
 
 

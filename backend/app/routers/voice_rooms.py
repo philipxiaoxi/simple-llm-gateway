@@ -14,7 +14,7 @@ import contextlib
 import json
 import secrets
 import string
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import jwt
@@ -31,11 +31,11 @@ from app.models import UpstreamAccount, VoiceClient, VoiceEvent, VoiceRoom, Voic
 from app.services.key_models import is_account_available
 from app.services.model_caps import first_model_id
 from app.services.voice_hub import ROLE_DESKTOP, ROLE_PHONE, VoiceConnection, voice_hub
-from app.services.voice_polish import MODE_ERROR_FIX, MODE_OFF, MODE_REWRITE, VALID_MODES, polish_text
+from app.services.voice_polish import MODE_ERROR_FIX, MODE_OFF, VALID_MODES, polish_text
 from app.services.voice_session import (
     latest_segments,
-    record_voice_event_async,
     recent_segments_for_desktop,
+    record_voice_event_async,
     room_client_counts,
     touch_client,
     voice_session_manager,
@@ -59,7 +59,7 @@ ALLOWED_ASR_MODELS = (
 
 
 def _now() -> datetime:
-    return datetime.now(timezone.utc).replace(tzinfo=None)
+    return datetime.now(UTC).replace(tzinfo=None)
 
 
 def _new_room_id() -> str:
@@ -87,7 +87,7 @@ def require_room(db: Session, room_id: str) -> VoiceRoom:
 
 def mint_room_token(*, room_id: str, role: str, client_uid: str, ttl_seconds: int, admin_ver: int | None = None) -> str:
     """签发房间作用域令牌。手机/桌面客户端无法设置 Authorization 头，所以用 query/首帧传递。"""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     payload: dict[str, Any] = {
         "scope": "voice",
         "role": role,
@@ -404,10 +404,10 @@ def issue_token(room_id: str, role: str = Query(default="desktop"), days: int = 
     return {
         "token": token,
         "roomId": room.room_id,
-        "wsUrl": f"/api/voice/desktop/connect",
+        "wsUrl": "/api/voice/desktop/connect",
         "expiresInSeconds": days * 86400,
         "desktopConfig": {
-            "serverUrl": _absolute_ws_url(f"/api/voice/desktop/connect"),
+            "serverUrl": _absolute_ws_url("/api/voice/desktop/connect"),
             "roomId": room.room_id,
             "token": token,
         },
@@ -687,9 +687,8 @@ def join_room(room_id: str, payload: JoinRequest, db: Session = Depends(get_db))
     room = require_room(db, room_id)
     if payload.code and payload.code.strip() != room.join_code:
         raise HTTPException(status_code=403, detail="房间码不正确")
-    if room.pin_hash:
-        if not payload.pin or not _verify_pin(payload.pin, room.pin_hash):
-            raise HTTPException(status_code=403, detail="房间口令不正确")
+    if room.pin_hash and (not payload.pin or not _verify_pin(payload.pin, room.pin_hash)):
+        raise HTTPException(status_code=403, detail="房间口令不正确")
     token = mint_room_token(
         room_id=room.room_id,
         role=ROLE_PHONE,

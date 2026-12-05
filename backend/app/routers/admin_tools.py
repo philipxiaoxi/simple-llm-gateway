@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import asyncio
-import shutil
 import json
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
 import re
+import shutil
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import jwt
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
@@ -18,7 +18,17 @@ from app.db import get_db, get_session_factory
 from app.deps import get_current_admin
 from app.models import Admin, DesktopTool, DesktopToolRun, DesktopToolRunLog
 from app.schemas import DesktopToolCreate, DesktopToolOut, DesktopToolRunDetail, DesktopToolRunOut, DesktopToolUpdate
-from app.services.desktop_tools import active_run_id, has_active_job, job_done, logs_for, persisted_logs_for, script_path, start_download, stop_download, tool_dict
+from app.services.desktop_tools import (
+    active_run_id,
+    has_active_job,
+    job_done,
+    logs_for,
+    persisted_logs_for,
+    script_path,
+    start_download,
+    stop_download,
+    tool_dict,
+)
 
 router = APIRouter(prefix="/api/admin/tools", tags=["admin-tools"], dependencies=[Depends(get_current_admin)])
 download_router = APIRouter(prefix="/api/tools", tags=["tool-downloads"])
@@ -59,7 +69,8 @@ def list_tools(db: Session = Depends(get_db)):
 @router.patch("/{tool_id}", response_model=DesktopToolOut)
 def update_tool(tool_id: int, payload: DesktopToolUpdate, db: Session = Depends(get_db)):
     item = db.get(DesktopTool, tool_id)
-    if item is None: raise HTTPException(404, "工具不存在")
+    if item is None:
+        raise HTTPException(404, "工具不存在")
     values = payload.model_dump(exclude_unset=True)
     for key in ("platform",):
         value = values.get(key)
@@ -70,7 +81,8 @@ def update_tool(tool_id: int, payload: DesktopToolUpdate, db: Session = Depends(
             values[key] = value
     for key, value in values.items():
         setattr(item, key, value)
-    db.commit(); db.refresh(item)
+    db.commit()
+    db.refresh(item)
     return DesktopToolOut(**tool_dict(item))
 
 @router.delete("/{tool_id}", status_code=204)
@@ -103,38 +115,48 @@ async def delete_tool(tool_id: int, db: Session = Depends(get_db)):
 @router.post("/{tool_id}/script")
 async def upload_script(tool_id: int, script: UploadFile | None = File(default=None), content: str = Form(default=""), db: Session = Depends(get_db)):
     item = db.get(DesktopTool, tool_id)
-    if item is None: raise HTTPException(404, "工具不存在")
+    if item is None:
+        raise HTTPException(404, "工具不存在")
     target = script_path(item)
     data = await script.read() if script else content.encode()
-    if not data or len(data) > 1024 * 1024: raise HTTPException(400, "脚本不能为空且不能超过 1MB")
+    if not data or len(data) > 1024 * 1024:
+        raise HTTPException(400, "脚本不能为空且不能超过 1MB")
     target.write_bytes(data)
     return {"ok": True, "script": data.decode("utf-8", errors="replace")}
 
 @router.get("/{tool_id}/script")
 def get_script(tool_id: int, db: Session = Depends(get_db)):
     item = db.get(DesktopTool, tool_id)
-    if item is None: raise HTTPException(404, "工具不存在")
+    if item is None:
+        raise HTTPException(404, "工具不存在")
     return {"script": script_path(item).read_text(encoding="utf-8") if script_path(item).is_file() else ""}
 
 @router.post("/{tool_id}/pre-download", response_model=DesktopToolOut)
 async def pre_download(tool_id: int, db: Session = Depends(get_db)):
     item = db.get(DesktopTool, tool_id)
-    if item is None: raise HTTPException(404, "工具不存在")
-    try: await start_download(db, item)
-    except RuntimeError as error: raise HTTPException(409, str(error)) from error
+    if item is None:
+        raise HTTPException(404, "工具不存在")
+    try:
+        await start_download(db, item)
+    except RuntimeError as error:
+        raise HTTPException(409, str(error)) from error
     return DesktopToolOut(**tool_dict(item))
 
 @router.post("/{tool_id}/stop", response_model=DesktopToolOut)
 async def stop(tool_id: int, db: Session = Depends(get_db)):
     item = db.get(DesktopTool, tool_id)
-    if item is None: raise HTTPException(404, "工具不存在")
-    try: await stop_download(db, item)
-    except RuntimeError as error: raise HTTPException(409, str(error)) from error
+    if item is None:
+        raise HTTPException(404, "工具不存在")
+    try:
+        await stop_download(db, item)
+    except RuntimeError as error:
+        raise HTTPException(409, str(error)) from error
     return DesktopToolOut(**tool_dict(item))
 
 @router.get("/{tool_id}/events")
 async def events(tool_id: int, db: Session = Depends(get_db)):
-    if db.get(DesktopTool, tool_id) is None: raise HTTPException(404, "工具不存在")
+    if db.get(DesktopTool, tool_id) is None:
+        raise HTTPException(404, "工具不存在")
     async def stream():
         sent = 0
         while True:
@@ -192,12 +214,13 @@ def get_run(tool_id: int, run_id: int, db: Session = Depends(get_db)):
 @router.post("/{tool_id}/download-url")
 def create_download_url(tool_id: int, admin=Depends(get_current_admin), db: Session = Depends(get_db)):
     item = db.get(DesktopTool, tool_id)
-    if item is None or item.status != "downloaded" or not item.file_path: raise HTTPException(409, "工具尚未预下载成功")
+    if item is None or item.status != "downloaded" or not item.file_path:
+        raise HTTPException(409, "工具尚未预下载成功")
     path = Path(item.file_path)
     download_root = get_settings().resolved_tools_path.joinpath("downloads").resolve()
     if not path.is_file() or not path.resolve().is_relative_to(download_root):
         raise HTTPException(404, "缓存文件不存在")
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     settings = get_settings()
     ttl = settings.transfer_token_ttl_seconds
     token = jwt.encode(

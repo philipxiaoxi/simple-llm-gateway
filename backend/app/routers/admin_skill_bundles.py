@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from urllib.parse import quote
 
 import jwt
@@ -15,9 +15,9 @@ from app.deps import get_current_admin
 from app.models import Admin
 from app.schemas import (
     BundleMemberOut,
-    BundleMemberSkippedOut,
     BundleMembersAdd,
     BundleMembersAddOut,
+    BundleMemberSkippedOut,
     SkillBundleCreate,
     SkillBundleDetailOut,
     SkillBundleListOut,
@@ -163,7 +163,7 @@ def create_download_url(
     except BundleError as error:
         status = 404 if str(error) == "组合包不存在" else 400
         raise _http_error(error, status_code=status) from error
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     settings = get_settings()
     ttl = settings.transfer_token_ttl_seconds
     token = jwt.encode(
