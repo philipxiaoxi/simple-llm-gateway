@@ -5,7 +5,7 @@ import { Link } from 'react-router-dom'
 import { Pagination } from '../components/Pagination'
 import { Badge, Button, Card, Field, Input, Select } from '../components/ui'
 import { api, type LogItem } from '../lib/api'
-import { useCan, useSession } from '../lib/session'
+import { useCan } from '../lib/session'
 import {
   accountText,
   formatClock,
@@ -123,8 +123,6 @@ function SessionRow({ item }: { item: LogItem }) {
 }
 
 export function LogsPage() {
-  const { me } = useSession()
-  const isAdmin = me?.role?.builtin === true || me?.permissions.includes('*') === true
   const queryClient = useQueryClient()
   const { data: accounts = [] } = useQuery({ queryKey: ['key-accounts'], queryFn: api.keyAccounts })
   const { data: keys = [] } = useQuery({ queryKey: ['keys', 'last_used'], queryFn: () => api.keys('last_used') })
