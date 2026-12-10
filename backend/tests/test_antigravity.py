@@ -356,8 +356,133 @@ def test_quota_windows_parsing() -> None:
     }
     windows = parse_quota_windows(payload)
     assert [window["window"] for window in windows] == ["5h", "weekly"]
+    assert [window["label"] for window in windows] == ["5 小时额度", "周额度"]
     assert windows[0]["fraction"] == 0.42
     assert windows[0]["reset"] == "2026-12-11T00:00:00Z"
+
+
+def test_quota_windows_label_groups_in_chinese() -> None:
+    """上游 displayName 是英文通用描述时不能透出；同窗口多分组用产品线区分。"""
+    from app.services.gemini_oauth import parse_quota_windows
+
+    payload = {
+        "groups": [
+            {
+                "buckets": [
+                    {
+                        "bucketId": "gemini-5h",
+                        "displayName": "Five Hour Limit Remaining",
+                        "window": "5h",
+                        "remainingFraction": 0.2,
+                        "resetTime": "2026-12-11T00:00:00Z",
+                    },
+                    {
+                        "bucketId": "gemini-weekly",
+                        "displayName": "Weekly Limit Remaining",
+                        "window": "weekly",
+                        "remainingFraction": 0.5,
+                    },
+                ]
+            },
+            {
+                "buckets": [
+                    {
+                        "bucketId": "claude-5h",
+                        "displayName": "Five Hour Limit Remaining",
+                        "window": "5h",
+                        "remainingFraction": 0.8,
+                        "resetTime": "2026-12-11T01:00:00Z",
+                    },
+                    {
+                        "bucketId": "claude-weekly",
+                        "displayName": "Weekly Limit Remaining",
+                        "window": "weekly",
+                        "remainingFraction": 0.9,
+                    },
+                ]
+            },
+        ]
+    }
+    windows = parse_quota_windows(payload)
+    assert [(window["window"], window["label"]) for window in windows] == [
+        ("5h", "5 小时额度 · Claude"),
+        ("5h", "5 小时额度 · Gemini"),
+        ("weekly", "周额度 · Claude"),
+        ("weekly", "周额度 · Gemini"),
+    ]
+
+
+def test_quota_windows_split_groups_without_bucket_ids() -> None:
+    """没有 bucketId 时也要靠分组名拆开，不能被相同的英文 bucket 名合并。"""
+    from app.services.gemini_oauth import parse_quota_windows
+
+    payload = {
+        "groups": [
+            {
+                "displayName": "Gemini",
+                "buckets": [
+                    {"window": "5h", "displayName": "Five Hour Limit Remaining", "remainingFraction": 0.5}
+                ],
+            },
+            {
+                "displayName": "Claude",
+                "buckets": [
+                    {"window": "5h", "displayName": "Five Hour Limit Remaining", "remainingFraction": 0.25}
+                ],
+            },
+        ]
+    }
+    windows = parse_quota_windows(payload)
+    assert [window["label"] for window in windows] == ["5 小时额度 · Claude", "5 小时额度 · Gemini"]
+    assert [window["fraction"] for window in windows] == [0.25, 0.5]
+
+
+def test_antigravity_quota_items_show_used_percent() -> None:
+    """剩余 100% 应展示为已用 0%，重置时间按窗口挂到对应标签下。"""
+    from app.providers.antigravity import AntigravityProvider
+
+    provider = AntigravityProvider()
+    account = SimpleNamespace(id=1, base_url="https://cloudcode-pa.googleapis.com")
+
+    async def run():
+        with (
+            patch("app.providers.antigravity.access_token", AsyncMock(return_value="token")),
+            patch.object(provider, "_project", AsyncMock(return_value="projects/p")),
+            patch(
+                "app.providers.antigravity.gemini_oauth.fetch_quota_summary",
+                AsyncMock(
+                    return_value={
+                        "groups": [
+                            {
+                                "buckets": [
+                                    {
+                                        "bucketId": "gemini-5h",
+                                        "window": "5h",
+                                        "remainingFraction": 1,
+                                        "resetTime": "2026-12-11T00:00:00Z",
+                                    },
+                                    {
+                                        "bucketId": "gemini-weekly",
+                                        "window": "weekly",
+                                        "remainingFraction": 0.25,
+                                        "resetTime": "2026-12-15T00:00:00Z",
+                                    },
+                                ]
+                            }
+                        ]
+                    }
+                ),
+            ),
+        ):
+            return await provider.load_quota(account, "token")
+
+    view = asyncio.run(run())
+    assert view.ok is True
+    progress = [item for item in view.items if item.type == "progress"]
+    assert [(item.label, item.value) for item in progress] == [("5 小时额度", 0.0), ("周额度", 75.0)]
+    notes = [item for item in view.items if item.type == "text"]
+    assert [note.label for note in notes] == ["5 小时额度", "周额度"]
+    assert notes[0].value == "重置时间：2026-12-11T00:00:00Z"
 
 
 def test_provider_streams_through_translation() -> None:

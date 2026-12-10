@@ -51,6 +51,13 @@ CLIENT_METADATA: dict[str, str] = {
 }
 
 QUOTA_WINDOWS = ("5h", "weekly")
+QUOTA_WINDOW_LABELS = {"5h": "5 小时额度", "weekly": "周额度"}
+# 上游 bucket / group 的 displayName 是英文通用描述（如 “Five Hour Limit Remaining”），
+# 透出到后台会变成截断的英文长标签，且同一窗口的多个分组看起来完全一样。
+# 这类名字没有额外信息，直接丢弃，标签统一由窗口名（中文）生成。
+_GENERIC_QUOTA_NAME = re.compile(r"remaining|limit|five\s*hour|5\s*hour|week", re.IGNORECASE)
+_QUOTA_PRODUCT_NAME = re.compile(r"gemini|claude|gpt|openai", re.IGNORECASE)
+_UUID_LIKE = re.compile(r"[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}", re.IGNORECASE)
 
 _project_cache: dict[int, tuple[float, str]] = {}
 
@@ -561,6 +568,9 @@ def parse_quota_windows(payload: Any) -> list[dict[str, Any]]:
 
     响应可能是 {groups:[{buckets:[]}]}、{buckets:[]}，或嵌在 quotaSummary 下；
     remainingFraction 与 remainingAmount 互斥，后者不折算百分比。
+
+    同一窗口可能出现多个分组（例如 Gemini / Claude 各自一份 5h、周额度）。
+    这类重复窗口用分组名做后缀区分，避免后台出现同名卡片互相覆盖。
     """
     windows: dict[str, dict[str, Any]] = {}
     seen: set[int] = set()
@@ -582,8 +592,22 @@ def parse_quota_windows(payload: Any) -> list[dict[str, Any]]:
             for bucket in buckets:
                 _collect_bucket(windows, bucket, None)
         summary = summary.get("quotaSummary") or summary.get("quota_summary")
+    items = list(windows.values())
+    counts: dict[str, int] = {}
+    for item in items:
+        counts[item["window"]] = counts.get(item["window"], 0) + 1
+    merged: dict[str, dict[str, Any]] = {}
+    for item in items:
+        if counts[item["window"]] > 1:
+            suffix = _quota_group_suffix(item)
+            if suffix:
+                item["label"] = f"{item['label']} · {suffix}"
+        current = merged.get(item["label"])
+        # 同名窗口无法分开展示时保留剩余最少的那个，至少不会高估可用额度。
+        if current is None or item["fraction"] < current["fraction"]:
+            merged[item["label"]] = item
     order = {name: index for index, name in enumerate(QUOTA_WINDOWS)}
-    return sorted(windows.values(), key=lambda item: order.get(item["window"], 99))
+    return sorted(merged.values(), key=lambda item: (order.get(item["window"], 99), item["label"]))
 
 
 def _collect_bucket(windows: dict[str, dict[str, Any]], bucket: Any, group: Any) -> None:
@@ -600,16 +624,15 @@ def _collect_bucket(windows: dict[str, dict[str, Any]], bucket: Any, group: Any)
     if not isinstance(fraction, int | float) or not 0 <= float(fraction) <= 1:
         return
     group_name = ""
+    group_id = ""
     if isinstance(group, dict):
-        group_name = str(group.get("displayName") or group.get("display_name") or group.get("groupId") or "")
-    label = (
-        bucket.get("displayName")
-        or bucket.get("display_name")
-        or group_name
-        or ("5 小时额度" if window == "5h" else "周额度")
-    )
+        group_name = str(group.get("displayName") or group.get("display_name") or "")
+        group_id = str(group.get("groupId") or group.get("group_id") or "")
+    bucket_name = str(bucket.get("displayName") or bucket.get("display_name") or "")
+    bucket_id = str(bucket.get("bucketId") or bucket.get("bucket_id") or "")
+    label = QUOTA_WINDOW_LABELS.get(window, "额度")
     reset = bucket.get("resetTime") or bucket.get("reset_time")
-    key = f"{window}:{bucket.get('bucketId') or label}"
+    key = f"{window}:{bucket_id or group_id or group_name or bucket_name}"
     current = windows.get(key)
     value = float(fraction)
     if current is not None and current["fraction"] <= value:
@@ -619,7 +642,35 @@ def _collect_bucket(windows: dict[str, dict[str, Any]], bucket: Any, group: Any)
         "label": label,
         "fraction": value,
         "reset": reset if isinstance(reset, str) else None,
+        "group": group_name,
+        "group_id": group_id,
+        "bucket": bucket_name,
+        "bucket_id": bucket_id,
     }
+
+
+def _quota_group_suffix(item: dict[str, Any]) -> str:
+    """重复窗口的区分后缀：优先分组/产品名，其次从 bucketId 里认产品线。"""
+    for raw in (item.get("group"), item.get("bucket")):
+        name = str(raw or "").strip()
+        if name and not _looks_generic_quota_name(name):
+            return name
+    bucket_id = str(item.get("bucket_id") or "")
+    lowered = bucket_id.lower()
+    if "gemini" in lowered:
+        return "Gemini"
+    if "claude" in lowered:
+        return "Claude"
+    # 机器生成的桶 id（uuid / 长哈希）拿去当标签只会更难看，宁可不加后缀。
+    if _UUID_LIKE.fullmatch(bucket_id) or len(bucket_id) > 24:
+        return ""
+    return bucket_id
+
+
+def _looks_generic_quota_name(name: str) -> bool:
+    if _QUOTA_PRODUCT_NAME.search(name):
+        return False
+    return bool(_GENERIC_QUOTA_NAME.search(name))
 
 
 def parse_model_quota(payload: Any) -> tuple[float | None, str | None]:

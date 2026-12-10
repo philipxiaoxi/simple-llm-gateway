@@ -410,13 +410,15 @@ class AntigravityProvider(Provider):
                     break
         if not windows:
             return QuotaView(ok=False, message=str(last_error)[:300] if last_error else "没有解析到额度")
-        items = [
-            QuotaItem(label=window["label"], type="progress", value=round(window["fraction"] * 100, 1))
-            for window in windows
-        ]
-        resets = [window["reset"] for window in windows if window.get("reset")]
-        if resets:
-            items.append(QuotaItem(label="重置时间", type="text", value=min(resets)))
+        items: list[QuotaItem] = []
+        for window in windows:
+            # 上游给的是 remainingFraction（剩余比例），后台进度条统一按「已用百分比」
+            # 渲染（100% = 用尽），这里必须取反，否则刚刷新就是 100% 全红。
+            used = (1 - float(window["fraction"])) * 100
+            items.append(QuotaItem(label=window["label"], type="progress", value=round(used, 1)))
+            reset = window.get("reset")
+            if reset:
+                items.append(QuotaItem(label=window["label"], type="text", value=f"重置时间：{reset}"))
         return QuotaView(ok=True, items=items)
 
     def model_candidate_urls(self, account: UpstreamAccount) -> list[str]:
