@@ -1,10 +1,11 @@
+import json
 from datetime import UTC, datetime, timedelta
 
 from fastapi.testclient import TestClient
 
 from app.clock import SHANGHAI_TZ
 from app.db import get_session_factory
-from app.models import RequestLog
+from app.models import RequestLog, UpstreamAccount
 
 
 def _shanghai_today(hour: int = 12) -> datetime:
@@ -323,3 +324,98 @@ def test_dashboard_uses_available_rollups_when_gaps_exist(
     body = client.get("/api/admin/dashboard", headers=auth_headers).json()
     assert body["total_requests"] == 1
     assert body["total_tokens"] == 10
+
+
+def _set_quota(account_id: int, items: list[dict], *, updated_at: datetime | None = None) -> None:
+    session = get_session_factory()()
+    try:
+        account = session.get(UpstreamAccount, account_id)
+        assert account is not None
+        account.quota_json = json.dumps({"ok": True, "items": items})
+        account.quota_updated_at = updated_at or _to_utc_naive(_shanghai_today())
+        session.commit()
+    finally:
+        session.close()
+
+
+def test_dashboard_quotas_only_pinned_accounts(
+    client: TestClient, auth_headers: dict[str, str]
+) -> None:
+    oc = client.post(
+        "/api/admin/accounts",
+        headers=auth_headers,
+        json={"name": "OC", "provider": "opencode_go", "api_key": "sk-oc"},
+    ).json()
+    ds = client.post(
+        "/api/admin/accounts",
+        headers=auth_headers,
+        json={"name": "DS", "provider": "deepseek", "api_key": "sk-ds"},
+    ).json()
+    _set_quota(
+        oc["id"],
+        [
+            {"label": "5 小时限额", "type": "progress", "value": 0},
+            {"label": "5 小时限额", "type": "text", "value": "$0.00 / $12.00"},
+            {"label": "周限制", "type": "progress", "value": 13},
+            {"label": "周限制", "type": "text", "value": "$3.90 / $30.00"},
+        ],
+    )
+    _set_quota(ds["id"], [{"label": "USD", "type": "text", "value": "$9.90"}])
+    for account in (oc, ds):
+        client.patch(
+            f"/api/admin/accounts/{account['id']}",
+            headers=auth_headers,
+            json={"pinned": True},
+        )
+
+    body = client.get("/api/admin/dashboard", headers=auth_headers).json()
+    quotas = body["quotas"]
+    # 与账号列表同序：置顶账号按创建顺序
+    assert [item["provider"] for item in quotas] == ["opencode_go", "deepseek"]
+    hero = quotas[0]
+    assert hero["provider_label"] == "OpenCode Go"
+    assert hero["pinned"] is True
+    assert hero["ok"] is True
+    assert hero["items"][0] == {"label": "5 小时限额", "type": "progress", "value": 0.0}
+    assert hero["items"][2]["value"] == 13.0
+    assert quotas[1]["items"][0]["value"] == "$9.90"
+
+
+def test_dashboard_quotas_hides_unpinned_and_disabled(
+    client: TestClient, auth_headers: dict[str, str]
+) -> None:
+    pinned = client.post(
+        "/api/admin/accounts",
+        headers=auth_headers,
+        json={"name": "ZP", "provider": "zhipu", "api_key": "zp-key"},
+    ).json()
+    client.patch(
+        f"/api/admin/accounts/{pinned['id']}",
+        headers=auth_headers,
+        json={"pinned": True},
+    )
+    # 未置顶：不应出现在概览
+    client.post(
+        "/api/admin/accounts",
+        headers=auth_headers,
+        json={"name": "plain", "provider": "deepseek", "api_key": "sk-plain"},
+    )
+    # 置顶但停用：同样跳过
+    disabled = client.post(
+        "/api/admin/accounts",
+        headers=auth_headers,
+        json={"name": "old", "provider": "deepseek", "api_key": "sk-old"},
+    ).json()
+    client.patch(
+        f"/api/admin/accounts/{disabled['id']}",
+        headers=auth_headers,
+        json={"pinned": True, "status": "disabled"},
+    )
+
+    body = client.get("/api/admin/dashboard", headers=auth_headers).json()
+    quotas = body["quotas"]
+    assert [item["id"] for item in quotas] == [pinned["id"]]
+    # 置顶账号即使还没拉到额度也保留，并带出可读提示
+    assert quotas[0]["ok"] is False
+    assert quotas[0]["items"] == []
+    assert quotas[0]["message"]

@@ -198,6 +198,7 @@ export type Account = {
   models_updated_at: string | null
   oauth_expires_at: string | null
   pinned: boolean
+  pin_order: number
   created_at: string
 }
 
@@ -481,6 +482,25 @@ export type DashboardBenchmarkTop = {
   created_at: string | null
 }
 
+export type DashboardQuotaItem = {
+  label: string
+  type: 'text' | 'progress' | string
+  value: string | number
+}
+
+export type DashboardQuotaAccount = {
+  id: number
+  name: string
+  provider: string
+  provider_label: string
+  pinned: boolean
+  pin_order: number
+  ok: boolean
+  message: string | null
+  items: DashboardQuotaItem[]
+  updated_at: string | null
+}
+
 export type Dashboard = {
   account_count: number
   unhealthy_count: number
@@ -498,6 +518,7 @@ export type Dashboard = {
   leaderboard_top: DashboardLeaderboardTop[]
   leaderboard_status: DashboardLeaderboardStatus
   benchmark_speed_top: DashboardBenchmarkTop[]
+  quotas: DashboardQuotaAccount[]
 }
 
 export type DashboardStatsDay = {
@@ -1069,6 +1090,11 @@ export const api = {
     }),
   probe: (id: number) => request<{ ok: boolean; latency_ms: number; message: string }>(`/api/admin/accounts/${id}/probe`, { method: 'POST' }),
   quota: (id: number) => request<AccountQuota>(`/api/admin/accounts/${id}/quota`, { method: 'POST' }),
+  reorderPinnedAccounts: (accountIds: number[]) =>
+    request<{ ok: boolean }>('/api/admin/accounts/pinned-order', {
+      method: 'PUT',
+      body: JSON.stringify({ account_ids: accountIds }),
+    }),
   models: (id: number) =>
     request<{ ok: boolean; models: ModelCaps[]; message?: string; source?: string }>(`/api/admin/accounts/${id}/models`, {
       method: 'POST',

@@ -1335,3 +1335,66 @@ def test_import_wrong_password(client: TestClient, auth_headers: dict[str, str])
         json={"password": "long-pass-2", "payload": envelope},
     )
     assert failed.status_code == 400
+
+
+def _create_pinned(client: TestClient, auth_headers: dict[str, str], name: str) -> dict:
+    created = client.post(
+        "/api/admin/accounts",
+        headers=auth_headers,
+        json={"name": name, "provider": "deepseek", "api_key": f"sk-{name}"},
+    ).json()
+    pinned = client.patch(
+        f"/api/admin/accounts/{created['id']}",
+        headers=auth_headers,
+        json={"pinned": True},
+    )
+    assert pinned.status_code == 200
+    return pinned.json()
+
+
+def test_reorder_pinned_accounts(client: TestClient, auth_headers: dict[str, str]) -> None:
+    first = _create_pinned(client, auth_headers, "a")
+    second = _create_pinned(client, auth_headers, "b")
+    third = _create_pinned(client, auth_headers, "c")
+    # 新置顶追加到末尾
+    assert [first["pin_order"], second["pin_order"], third["pin_order"]] == [1, 2, 3]
+
+    response = client.put(
+        "/api/admin/accounts/pinned-order",
+        headers=auth_headers,
+        json={"account_ids": [third["id"], first["id"], second["id"]]},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json() == {"ok": True}
+
+    listed = client.get("/api/admin/accounts", headers=auth_headers).json()
+    ids = [item["id"] for item in listed]
+    assert ids[:3] == [third["id"], first["id"], second["id"]]
+    assert [item["pin_order"] for item in listed[:3]] == [1, 2, 3]
+
+    dashboard = client.get("/api/admin/dashboard", headers=auth_headers).json()
+    assert [item["id"] for item in dashboard["quotas"]][:3] == [third["id"], first["id"], second["id"]]
+
+
+def test_reorder_pinned_accounts_rejects_unpinned(client: TestClient, auth_headers: dict[str, str]) -> None:
+    pinned = _create_pinned(client, auth_headers, "pinned")
+    plain = client.post(
+        "/api/admin/accounts",
+        headers=auth_headers,
+        json={"name": "plain", "provider": "deepseek", "api_key": "sk-plain"},
+    ).json()
+
+    response = client.put(
+        "/api/admin/accounts/pinned-order",
+        headers=auth_headers,
+        json={"account_ids": [pinned["id"], plain["id"]]},
+    )
+    assert response.status_code == 400
+    assert "置顶" in response.text
+
+    missing = client.put(
+        "/api/admin/accounts/pinned-order",
+        headers=auth_headers,
+        json={"account_ids": [99999]},
+    )
+    assert missing.status_code == 404

@@ -59,6 +59,7 @@ def account_to_out(account: UpstreamAccount, reveal: bool = False) -> AccountOut
         header_spoof=account.header_spoof,
         oauth_expires_at=account.oauth_token.expires_at if account.oauth_token else None,
         pinned=bool(account.pinned),
+        pin_order=account.pin_order or 0,
         created_at=account.created_at,
     )
 

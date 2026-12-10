@@ -27,6 +27,8 @@ from app.schemas import (
     DashboardLeaderboardStatusOut,
     DashboardLeaderboardTopOut,
     DashboardOut,
+    DashboardQuotaAccountOut,
+    DashboardQuotaItemOut,
     DashboardStatsAccountOut,
     DashboardStatsDayOut,
     DashboardStatsHourOut,
@@ -139,6 +141,74 @@ def _leaderboard_status(db: Session) -> DashboardLeaderboardStatusOut:
         fetched_at=snapshot.fetched_at,
         total=total,
     )
+
+
+def _quota_items(raw: dict) -> list[DashboardQuotaItemOut]:
+    items: list[DashboardQuotaItemOut] = []
+    for entry in raw.get("items") or []:
+        if not isinstance(entry, dict):
+            continue
+        label = str(entry.get("label") or "").strip()
+        if not label:
+            continue
+        kind = "progress" if entry.get("type") == "progress" else "text"
+        value = entry.get("value")
+        if kind == "text" and value is not None:
+            value = str(value)
+        elif kind == "progress":
+            try:
+                value = float(value)
+            except (TypeError, ValueError):
+                continue
+        else:
+            continue
+        items.append(DashboardQuotaItemOut(label=label, type=kind, value=value))
+    return items
+
+
+def _dashboard_quotas(accounts: list[UpstreamAccount]) -> list[DashboardQuotaAccountOut]:
+    """概览「套餐额度」：只读缓存，且只展示置顶账号（与账号列表同序：置顶 + id）。"""
+    quotas: list[DashboardQuotaAccountOut] = []
+    for account in accounts:
+        provider = get_provider(account.provider)
+        if account.status != "active" or not account.pinned or not provider.supports_quota():
+            continue
+        parsed: dict = {}
+        if account.quota_json:
+            try:
+                loaded = json.loads(account.quota_json)
+                if isinstance(loaded, dict):
+                    parsed = loaded
+            except (TypeError, ValueError):
+                parsed = {}
+        items = _quota_items(parsed)
+        message = parsed.get("message")
+        if not items and not message:
+            message = (
+                "账号缺少凭证，无法查询额度"
+                if provider.missing_credential(account)
+                else "还没有额度数据，点「刷新额度」拉取"
+            )
+        quotas.append(
+            DashboardQuotaAccountOut(
+                id=account.id,
+                name=account.name,
+                provider=account.provider,
+                provider_label=provider.label,
+                pinned=account.pinned,
+                pin_order=account.pin_order or 0,
+                ok=bool(parsed.get("ok")) and bool(items),
+                message=str(message) if message else None,
+                items=items,
+                updated_at=account.quota_updated_at,
+            )
+        )
+
+    def sort_key(account: DashboardQuotaAccountOut) -> tuple:
+        # 与账号列表保持一致：置顶在前，再按自定义顺序，同序回退到创建顺序（id）
+        return (not account.pinned, account.pin_order, account.id)
+
+    return sorted(quotas, key=sort_key)
 
 
 def _benchmark_speed_top(db: Session, limit: int = 3) -> list[DashboardBenchmarkTopOut]:
@@ -421,4 +491,5 @@ def dashboard(db: Session = Depends(get_db)) -> DashboardOut:
         leaderboard_top=_leaderboard_top(db),
         leaderboard_status=_leaderboard_status(db),
         benchmark_speed_top=_benchmark_speed_top(db),
+        quotas=_dashboard_quotas(accounts),
     )

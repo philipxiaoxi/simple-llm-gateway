@@ -160,6 +160,8 @@ class UpstreamAccount(Base):
     model_prefix: Mapped[str | None] = mapped_column(String(32), nullable=True)
     header_spoof: Mapped[str] = mapped_column(String(16), default="none", nullable=False)
     pinned: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # 置顶账号在概览/列表中的自定义顺序；0 表示尚未手动排序
+    pin_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
 

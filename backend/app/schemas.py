@@ -219,6 +219,12 @@ class AccountUpdate(BaseModel):
     _normalize_header_spoof = field_validator("header_spoof")(optional_header_spoof)
 
 
+class PinnedAccountsOrder(BaseModel):
+    """置顶账号的自定义顺序：数组即最终展示顺序。"""
+
+    account_ids: list[int] = Field(default_factory=list)
+
+
 class ModelCapsOut(BaseModel):
     id: str
     context_window: int | None = None
@@ -318,6 +324,7 @@ class AccountOut(BaseModel):
     models_updated_at: datetime | None = None
     oauth_expires_at: datetime | None = None
     pinned: bool = False
+    pin_order: int = 0
     created_at: datetime
 
 
@@ -688,6 +695,29 @@ class DashboardStatsOut(BaseModel):
     computed_at: datetime | None = None
 
 
+class DashboardQuotaItemOut(BaseModel):
+    """额度明细：progress 为用量百分比，text 为补充说明（金额、重置时间等）。"""
+
+    label: str
+    type: str = "text"
+    value: float | str = ""
+
+
+class DashboardQuotaAccountOut(BaseModel):
+    """概览页套餐额度卡：只带缓存结果，不触发上游请求。"""
+
+    id: int
+    name: str
+    provider: str
+    provider_label: str = ""
+    pinned: bool = False
+    pin_order: int = 0
+    ok: bool = False
+    message: str | None = None
+    items: list[DashboardQuotaItemOut] = Field(default_factory=list)
+    updated_at: datetime | None = None
+
+
 class DashboardOut(BaseModel):
     account_count: int
     unhealthy_count: int
@@ -705,6 +735,7 @@ class DashboardOut(BaseModel):
     leaderboard_top: list[DashboardLeaderboardTopOut] = Field(default_factory=list)
     leaderboard_status: DashboardLeaderboardStatusOut = Field(default_factory=DashboardLeaderboardStatusOut)
     benchmark_speed_top: list[DashboardBenchmarkTopOut] = Field(default_factory=list)
+    quotas: list[DashboardQuotaAccountOut] = Field(default_factory=list)
 
 
 class SkillUpdate(BaseModel):

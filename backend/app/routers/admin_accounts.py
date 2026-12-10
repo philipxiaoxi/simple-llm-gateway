@@ -20,6 +20,7 @@ from app.schemas import (
     AccountUsageOut,
     CustomModelCreate,
     ModelOverrideUpdate,
+    PinnedAccountsOrder,
     ProviderOut,
 )
 from app.serializers import account_to_out
@@ -63,7 +64,7 @@ def list_accounts(include_agent: bool = Query(default=False), db: Session = Depe
     statement = (
         select(UpstreamAccount)
         .options(joinedload(UpstreamAccount.oauth_token))
-        .order_by(UpstreamAccount.pinned.desc(), UpstreamAccount.id)
+        .order_by(UpstreamAccount.pinned.desc(), UpstreamAccount.pin_order, UpstreamAccount.id)
     )
     if not include_agent:
         statement = statement.where(UpstreamAccount.source == "upstream")
@@ -129,6 +130,37 @@ def import_upstream_accounts(payload: AccountImportRequest, db: Session = Depend
         raise HTTPException(status_code=400, detail=str(error)) from error
 
 
+@router.put("/accounts/pinned-order", response_model=dict[str, bool])
+def reorder_pinned_accounts(
+    payload: PinnedAccountsOrder,
+    db: Session = Depends(get_db),
+) -> dict[str, bool]:
+    """按传入顺序重排置顶账号；只允许调整已置顶的账号。"""
+    if not payload.account_ids:
+        return {"ok": True}
+    if len(set(payload.account_ids)) != len(payload.account_ids):
+        raise HTTPException(status_code=400, detail="账号顺序里有重复项")
+    rows = {
+        account.id: account
+        for account in db.scalars(
+            select(UpstreamAccount).where(UpstreamAccount.id.in_(payload.account_ids))
+        ).all()
+    }
+    missing = [account_id for account_id in payload.account_ids if account_id not in rows]
+    if missing:
+        raise HTTPException(status_code=404, detail=f"账号不存在：{missing[0]}")
+    unpinned = [account_id for account_id in payload.account_ids if not rows[account_id].pinned]
+    if unpinned:
+        raise HTTPException(status_code=400, detail="只能调整置顶账号的顺序")
+    now = utcnow()
+    for index, account_id in enumerate(payload.account_ids, start=1):
+        account = rows[account_id]
+        account.pin_order = index
+        account.updated_at = now
+    db.commit()
+    return {"ok": True}
+
+
 @router.get("/accounts/{account_id}", response_model=AccountOut)
 def get_account(
     account_id: int,
@@ -191,6 +223,12 @@ def update_account(
     if payload.header_spoof is not None:
         account.header_spoof = normalize_header_spoof(payload.header_spoof)
     if payload.pinned is not None:
+        if payload.pinned and not account.pinned:
+            # 新置顶的账号追加到末尾，避免插到用户已排好的顺序前面
+            current_max = db.scalar(select(func.max(UpstreamAccount.pin_order))) or 0
+            account.pin_order = int(current_max) + 1
+        elif not payload.pinned:
+            account.pin_order = 0
         account.pinned = payload.pinned
     account.updated_at = utcnow()
     return account_to_out(account)

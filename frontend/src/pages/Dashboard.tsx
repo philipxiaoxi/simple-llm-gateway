@@ -8,6 +8,7 @@ import { cn, formatContextWindow, formatTime, formatTokenCount } from '../lib/ut
 import { PageHeader } from '../components/layout-primitives'
 import { Reveal, ValuePop } from '../components/motion/transitions'
 import { DashboardSummary } from '../components/dashboard-summary'
+import { DashboardQuotas } from '../components/dashboard-quotas'
 import { McpCallStatsPanel } from '../components/McpCallStats'
 import { ChartSkeleton } from '../components/charts/chart-card'
 
@@ -307,6 +308,9 @@ export function DashboardPage() {
         description="调用趋势、MCP 调用、消耗结构与资源快照，点卡片进入对应列表。图表聚合按缓存更新（默认 30 分钟），卡片数字实时。"
         actions={<RangeTabs days={days} onChange={setDays} />}
       />
+      <Reveal index={0}>
+        <DashboardQuotas accounts={data?.quotas} loading={!data} />
+      </Reveal>
       <DashboardSummary data={stats} />
       {stats ? (
         <Suspense fallback={<ChartsSkeleton />}>
