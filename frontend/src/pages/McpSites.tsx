@@ -75,7 +75,7 @@ export function McpSitesPage() {
   return (
     <div className="min-w-0 space-y-4 overflow-x-hidden">
 <Can code="mcp_catalog:view">
-      <Link to="/mcp-plaza" className="inline-flex text-sm text-mist hover:text-paper">
+      <Link to="/mcp-plaza/catalog" className="inline-flex text-sm text-mist hover:text-paper">
         ← 返回服务目录
       </Link>
       </Can>

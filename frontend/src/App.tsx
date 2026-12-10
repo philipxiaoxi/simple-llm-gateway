@@ -237,7 +237,8 @@ export default function App() {
               <Route path="/skills/bundles/:bundleId" element={<SkillBundleDetailPage />} />
               <Route path="/skills/:skillId" element={<SkillDetailPage />} />
               <Route path="/mcp-plaza" element={<McpPlazaLayout />}>
-                <Route index element={<McpPlazaCatalogPage />} />
+                <Route index element={<Navigate to="/mcp-plaza/keys" replace />} />
+                <Route path="catalog" element={<McpPlazaCatalogPage />} />
                 <Route path="pexafy" element={<RequirePerm code="mcp_pexafy:view"><McpPexafyPage /></RequirePerm>} />
                 <Route path="deepseek-web" element={<RequirePerm code="mcp_deepseek:view"><McpDeepSeekWebPage /></RequirePerm>} />
                 <Route path="deepseek-asr" element={<RequirePerm code="mcp_deepseek:view"><McpDeepSeekWebPage /></RequirePerm>} />

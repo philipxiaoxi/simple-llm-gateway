@@ -1,4 +1,6 @@
 
+import json
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -154,10 +156,34 @@ def _preference(db: Session, admin: Admin, create: bool = False) -> AdminPrefere
     return row
 
 
+def _preference_list(row: AdminPreference | None, raw_json: str | None) -> list[str]:
+    if row is None or not raw_json:
+        return []
+    try:
+        loaded = json.loads(raw_json)
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(loaded, list):
+        return []
+    return [item for item in loaded if isinstance(item, str)]
+
+
+def _preference_favorites(row: AdminPreference | None) -> list[str]:
+    return _preference_list(row, row.mcp_favorites_json if row is not None else None)
+
+
+def _preference_nav_favorites(row: AdminPreference | None) -> list[str]:
+    return _preference_list(row, row.nav_favorites_json if row is not None else None)
+
+
 @router.get("/me/preferences", response_model=PreferencesOut)
 def my_preferences(admin: Admin = Depends(get_current_admin), db: Session = Depends(get_db)) -> PreferencesOut:
     row = _preference(db, admin)
-    return PreferencesOut(theme=row.theme if row is not None else "system")
+    return PreferencesOut(
+        theme=row.theme if row is not None else "system",
+        mcp_favorites=_preference_favorites(row),
+        nav_favorites=_preference_nav_favorites(row),
+    )
 
 
 @router.put("/me/preferences", response_model=PreferencesOut)
@@ -169,7 +195,16 @@ def update_my_preferences(
     row = _preference(db, admin, create=True)
     if row is None:
         raise HTTPException(status_code=500, detail="偏好设置写入失败")
-    row.theme = payload.theme
+    if payload.theme is not None:
+        row.theme = payload.theme
+    if payload.mcp_favorites is not None:
+        row.mcp_favorites_json = json.dumps(payload.mcp_favorites, ensure_ascii=False)
+    if payload.nav_favorites is not None:
+        row.nav_favorites_json = json.dumps(payload.nav_favorites, ensure_ascii=False)
     row.updated_at = utcnow()
     db.commit()
-    return PreferencesOut(theme=row.theme)
+    return PreferencesOut(
+        theme=row.theme,
+        mcp_favorites=_preference_favorites(row),
+        nav_favorites=_preference_nav_favorites(row),
+    )

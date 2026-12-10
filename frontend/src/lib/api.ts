@@ -37,7 +37,7 @@ export type NavTabs = {
 
 export type ThemeMode = 'system' | 'light' | 'dark'
 
-export type Preferences = { theme: ThemeMode }
+export type Preferences = { theme: ThemeMode; mcp_favorites: string[]; nav_favorites: string[] }
 
 export type RoleSummary = {
   id: number
@@ -1002,7 +1002,7 @@ export const api = {
     request<NavTabs>('/api/admin/me/nav-tabs', { method: 'PUT', body: JSON.stringify({ paths }) }),
   resetNavTabs: () => request<NavTabs>('/api/admin/me/nav-tabs', { method: 'DELETE' }),
   preferences: () => request<Preferences>('/api/admin/me/preferences'),
-  savePreferences: (payload: Preferences) =>
+  savePreferences: (payload: Partial<Preferences>) =>
     request<Preferences>('/api/admin/me/preferences', { method: 'PUT', body: JSON.stringify(payload) }),
   saveDefaultNavTabs: (paths: string[]) =>
     request<NavTabs>('/api/admin/settings/nav-tabs', { method: 'PUT', body: JSON.stringify({ paths }) }),

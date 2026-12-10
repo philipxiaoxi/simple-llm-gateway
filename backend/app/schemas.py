@@ -1369,16 +1369,55 @@ THEME_MODES = ("system", "light", "dark")
 
 class PreferencesOut(BaseModel):
     theme: str
+    # MCP 广场收藏的能力 id，按收藏顺序排列
+    mcp_favorites: list[str] = Field(default_factory=list)
+    # 左侧导航收藏的页面路径，按收藏顺序排列
+    nav_favorites: list[str] = Field(default_factory=list)
 
 class PreferencesUpdate(BaseModel):
     model_config = {"extra": "forbid"}
 
-    theme: str
+    # 允许只更新其中一项，未传的字段保持原值
+    theme: str | None = None
+    mcp_favorites: list[str] | None = None
+    nav_favorites: list[str] | None = None
 
     @field_validator("theme")
     @classmethod
-    def _valid_theme(cls, value: str) -> str:
+    def _valid_theme(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
         normalized = (value or "").strip().lower()
         if normalized not in THEME_MODES:
             raise ValueError(f"theme 必须是 {'/'.join(THEME_MODES)} 之一")
         return normalized
+
+    @field_validator("mcp_favorites")
+    @classmethod
+    def _valid_favorites(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        cleaned: list[str] = []
+        for raw in value:
+            item = str(raw or "").strip()
+            if not item or len(item) > 128 or item in cleaned:
+                continue
+            cleaned.append(item)
+        if len(cleaned) > 200:
+            raise ValueError("收藏数量不能超过 200 个")
+        return cleaned
+
+    @field_validator("nav_favorites")
+    @classmethod
+    def _valid_nav_favorites(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        cleaned: list[str] = []
+        for raw in value:
+            item = str(raw or "").strip()
+            if not item.startswith("/") or len(item) > 200 or item in cleaned:
+                continue
+            cleaned.append(item)
+        if len(cleaned) > 100:
+            raise ValueError("导航收藏数量不能超过 100 个")
+        return cleaned

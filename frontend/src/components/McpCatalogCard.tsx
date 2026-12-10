@@ -1,9 +1,20 @@
+import { Star } from 'lucide-react'
 import { NavLink } from 'react-router-dom'
 import type { McpCatalogItem } from '../lib/api'
 import { cn } from '../lib/utils'
 import { Button } from './ui'
 
-export function McpCatalogCard({ item, onOpen }: { item: McpCatalogItem; onOpen?: () => void }) {
+export function McpCatalogCard({
+  item,
+  onOpen,
+  favorited = false,
+  onToggleFavorite,
+}: {
+  item: McpCatalogItem
+  onOpen?: () => void
+  favorited?: boolean
+  onToggleFavorite?: () => void
+}) {
   const external = item.source === 'external'
   const to = item.admin_path || undefined
   const className = cn(
@@ -25,7 +36,41 @@ export function McpCatalogCard({ item, onOpen }: { item: McpCatalogItem; onOpen?
       </span>
     </>
   )
-  if (onOpen) return <Button type="button" variant="ghost" aria-haspopup="dialog" onClick={onOpen} className={className}>{body}</Button>
-  if (to) return <NavLink to={to} className={className}>{body}</NavLink>
-  return <div className={className}>{body}</div>
+  const card = onOpen ? (
+    <Button type="button" variant="ghost" aria-haspopup="dialog" onClick={onOpen} className={className}>
+      {body}
+    </Button>
+  ) : to ? (
+    <NavLink to={to} className={className}>
+      {body}
+    </NavLink>
+  ) : (
+    <div className={className}>{body}</div>
+  )
+
+  if (!onToggleFavorite) return card
+  return (
+    <div className="relative">
+      {card}
+      <button
+        type="button"
+        aria-pressed={favorited}
+        aria-label={favorited ? `取消收藏 ${item.name}` : `收藏 ${item.name}`}
+        title={favorited ? '取消收藏' : '收藏到「我的收藏」'}
+        onClick={(event) => {
+          event.preventDefault()
+          event.stopPropagation()
+          onToggleFavorite()
+        }}
+        className={cn(
+          'absolute right-3 top-3 inline-flex h-8 w-8 items-center justify-center rounded-full border backdrop-blur transition',
+          favorited
+            ? 'border-signal/60 bg-signal/15 text-signal'
+            : 'border-line bg-panel/85 text-mist hover:border-line-strong hover:text-paper',
+        )}
+      >
+        <Star size={15} className={cn(favorited && 'fill-current')} />
+      </button>
+    </div>
+  )
 }

@@ -38,7 +38,7 @@ export default function McpDeepSeekWebPage() {
   })
 
   return <PageContainer width="form" className="space-y-4">
-    <PageHeader title={capability.title} backTo="/mcp-plaza" backLabel="服务目录"
+    <PageHeader title={capability.title} backTo="/mcp-plaza/catalog" backLabel="服务目录"
       description={capability.description}
       titleBadge={query.isSuccess ? <Badge tone={usable ? 'ok' : 'mist'}>{usable ? '已绑定账号' : '未配置可用账号'}</Badge> : null} />
     <Card className="space-y-4">

@@ -31,7 +31,7 @@ export default function McpPexafyPage() {
   const configured = settings.data?.configured
   const quota = usage.data?.data
   return <PageContainer width="form" className="space-y-4">
-    <PageHeader title="Pexafy 图片搜索" backTo="/mcp-plaza" backLabel="服务目录"
+    <PageHeader title="Pexafy 图片搜索" backTo="/mcp-plaza/catalog" backLabel="服务目录"
       description="图片素材搜索与 XAPI 代理下载，适用于 PPT、文章等配图。"
       titleBadge={settings.isSuccess ? <Badge tone={configured ? 'ok' : 'warn'}>{configured ? '已配置' : '未配置'}</Badge> : null} />
     <Card className="space-y-4">

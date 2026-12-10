@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ChevronDown,
   LogOut,
@@ -9,6 +9,7 @@ import {
   Rows3,
   Search,
   Settings,
+  Star,
   Sun,
   X,
 } from 'lucide-react'
@@ -24,7 +25,7 @@ import { CommandPalette } from './command-palette'
 import { PageContainer } from './layout-primitives'
 import { PageTransition } from './motion/transitions'
 import { ThemePreferencePanel } from './theme-preference'
-import { NAV_GROUPS, PLAZA_APP_LINKS, SEARCH_LINKS, TAB_LINKS, currentPageLabel, filterNavGroups, filterNavLinks, isPathActive, linksForPaths } from './nav'
+import { NAV_GROUPS, PLAZA_APP_LINKS, SEARCH_LINKS, TAB_LINKS, currentPageLabel, filterNavGroups, filterNavLinks, isPathActive, linksForPaths, type NavLink as NavItem } from './nav'
 import { useSession } from '../lib/session'
 import { useThemePreference } from '../lib/useThemePreference'
 import { ForceUpdateButton } from './PwaUpdate'
@@ -332,6 +333,83 @@ function SettingsDialog({
   )
 }
 
+
+/** 侧栏入口：整行是导航链接，右侧星标用于收藏；移动端常显，桌面端悬停显示。 */
+function SidebarNavItem({
+  link,
+  collapsed,
+  favorite,
+  onToggleFavorite,
+  onNavigate,
+}: {
+  link: NavItem
+  collapsed: boolean
+  favorite: boolean
+  onToggleFavorite: (path: string) => void
+  onNavigate: () => void
+}) {
+  const Icon = link.icon
+  return (
+    <div className="group/nav relative min-w-0">
+      <NavLink
+        to={link.to}
+        end={link.to === '/' || link.to === '/benchmark'}
+        onClick={onNavigate}
+        title={link.label}
+        aria-label={link.label}
+        className={({ isActive }) =>
+          cn(
+            'relative flex items-center gap-2.5 rounded-lg py-2 pl-2.5 pr-9 text-sm transition-colors md:mx-auto md:h-10 md:w-10 md:justify-center md:p-0',
+            collapsed
+              ? 'lg:h-10 lg:w-10 lg:justify-center lg:p-0'
+              : 'lg:mx-0 lg:h-9 lg:w-auto lg:justify-start lg:py-0 lg:pl-2.5 lg:pr-9',
+            isActive
+              ? 'bg-signal/15 text-signal ring-1 ring-inset ring-signal/25'
+              : 'text-mist hover:bg-elevate hover:text-paper',
+          )
+        }
+      >
+        {({ isActive }) => (
+          <>
+            {isActive && !collapsed ? (
+              <span
+                className="absolute left-0 top-1/2 hidden h-4 w-0.5 -translate-y-1/2 rounded-full bg-signal lg:block"
+                aria-hidden="true"
+              />
+            ) : null}
+            <Icon
+              size={18}
+              className={cn('h-[18px] w-[18px] shrink-0 md:h-5 md:w-5', !collapsed && 'lg:h-[18px] lg:w-[18px]')}
+              aria-hidden="true"
+            />
+            <span className={cn('truncate md:hidden', collapsed ? 'lg:hidden' : 'lg:inline')}>{link.label}</span>
+          </>
+        )}
+      </NavLink>
+      <button
+        type="button"
+        aria-pressed={favorite}
+        aria-label={favorite ? `取消收藏 ${link.label}` : `收藏 ${link.label}`}
+        title={favorite ? '取消收藏' : '收藏到「我的收藏」'}
+        onClick={(event) => {
+          event.preventDefault()
+          event.stopPropagation()
+          onToggleFavorite(link.to)
+        }}
+        className={cn(
+          'absolute right-1.5 top-1/2 z-10 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md transition md:hidden',
+          !collapsed && 'lg:inline-flex',
+          favorite
+            ? 'text-signal'
+            : 'text-mist-soft md:opacity-0 md:group-hover/nav:opacity-100 md:focus-visible:opacity-100',
+        )}
+      >
+        <Star size={13} className={cn(favorite && 'fill-current')} />
+      </button>
+    </div>
+  )
+}
+
 export function Layout() {
   const [open, setOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -353,6 +431,31 @@ export function Layout() {
   const navGroups = useMemo(() => filterNavGroups(NAV_GROUPS, can), [can])
   const plazaLinks = useMemo(() => filterNavLinks(PLAZA_APP_LINKS, can), [can])
   const navTabs = useQuery({ queryKey: ['nav-tabs'], queryFn: api.navTabs, staleTime: 30_000 })
+  const preferences = useQuery({
+    queryKey: ['preferences'],
+    queryFn: api.preferences,
+    staleTime: 5 * 60_000,
+    retry: false,
+  })
+  const navFavorites = useMemo(() => preferences.data?.nav_favorites ?? [], [preferences.data])
+  const saveNavFavorites = useMutation({
+    mutationFn: (paths: string[]) => api.savePreferences({ nav_favorites: paths }),
+    onSuccess: (saved) => queryClient.setQueryData(['preferences'], saved),
+    onError: (failure) => notifyBad(errorMessage(failure, '收藏保存失败')),
+  })
+  const navLinks = useMemo(() => navGroups.flatMap((group) => group.links), [navGroups])
+  // 只展示当前账号有权限、且仍然存在的收藏入口
+  const favoriteLinks = useMemo(() => {
+    const byPath = new Map(navLinks.map((link) => [link.to, link]))
+    return navFavorites.map((path) => byPath.get(path)).filter((link): link is NavItem => Boolean(link))
+  }, [navFavorites, navLinks])
+
+  function toggleNavFavorite(path: string) {
+    const next = navFavorites.includes(path)
+      ? navFavorites.filter((item) => item !== path)
+      : [...navFavorites, path]
+    saveNavFavorites.mutate(next)
+  }
   const tabLinks = useMemo(() => {
     const paths = navTabs.data?.effective_paths
     const resolved = paths ? linksForPaths(paths) : filterNavLinks(TAB_LINKS, can)
@@ -615,6 +718,32 @@ export function Layout() {
           className="nav-rail flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-3 py-2"
           aria-label="主导航"
         >
+          {!normalizedQuery && favoriteLinks.length ? (
+            <div className="flex flex-col">
+              <div
+                className={cn(
+                  'flex items-center gap-1.5 px-2.5 pb-1 pt-3 text-[11px] uppercase tracking-[0.16em] text-signal md:hidden',
+                  collapsed ? 'lg:hidden' : 'lg:flex',
+                )}
+              >
+                <Star size={11} className="fill-current" aria-hidden="true" />
+                我的收藏
+              </div>
+              <div className="flex flex-col gap-1">
+                {favoriteLinks.map((link) => (
+                  <SidebarNavItem
+                    key={link.to}
+                    link={link}
+                    collapsed={collapsed}
+                    favorite
+                    onToggleFavorite={toggleNavFavorite}
+                    onNavigate={() => setOpen(false)}
+                  />
+                ))}
+              </div>
+              <div className="mx-3 my-2.5 hidden border-t border-line/70 md:block" aria-hidden="true" />
+            </div>
+          ) : null}
           {visibleGroups.map((group, index) => {
             // 搜索时强制展开；图标轨（md）没有分组标题，也必须让所有入口可见
             const groupClosed = !normalizedQuery && closedGroups.has(group.label)
@@ -657,47 +786,14 @@ export function Layout() {
                   )}
                 >
                   {group.links.map((link) => (
-                    <NavLink
+                    <SidebarNavItem
                       key={link.to}
-                      to={link.to}
-                      end={link.to === '/' || link.to === '/benchmark'}
-                      onClick={() => setOpen(false)}
-                      title={link.label}
-                      aria-label={link.label}
-                      className={({ isActive }) =>
-                        cn(
-                          'relative flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm transition-colors md:mx-auto md:h-10 md:w-10 md:justify-center md:p-0',
-                          collapsed
-                            ? 'lg:h-10 lg:w-10 lg:justify-center lg:p-0'
-                            : 'lg:mx-0 lg:h-9 lg:w-auto lg:justify-start lg:px-2.5 lg:py-0',
-                          isActive
-                            ? 'bg-signal/15 text-signal ring-1 ring-inset ring-signal/25'
-                            : 'text-mist hover:bg-elevate hover:text-paper',
-                        )
-                      }
-                    >
-                      {({ isActive }) => (
-                        <>
-                          {isActive && !collapsed ? (
-                            <span
-                              className="absolute left-0 top-1/2 hidden h-4 w-0.5 -translate-y-1/2 rounded-full bg-signal lg:block"
-                              aria-hidden="true"
-                            />
-                          ) : null}
-                          <link.icon
-                            size={18}
-                            className={cn(
-                              'h-[18px] w-[18px] shrink-0 md:h-5 md:w-5',
-                              !collapsed && 'lg:h-[18px] lg:w-[18px]',
-                            )}
-                            aria-hidden="true"
-                          />
-                          <span className={cn('truncate md:hidden', collapsed ? 'lg:hidden' : 'lg:inline')}>
-                            {link.label}
-                          </span>
-                        </>
-                      )}
-                    </NavLink>
+                      link={link}
+                      collapsed={collapsed}
+                      favorite={navFavorites.includes(link.to)}
+                      onToggleFavorite={toggleNavFavorite}
+                      onNavigate={() => setOpen(false)}
+                    />
                   ))}
                 </div>
               </div>

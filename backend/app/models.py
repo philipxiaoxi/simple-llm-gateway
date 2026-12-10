@@ -1544,6 +1544,10 @@ class AdminPreference(Base):
     admin_id: Mapped[int] = mapped_column(ForeignKey("admins.id"), unique=True, nullable=False, index=True)
     # system（跟随系统）/ light / dark；未知值按 system 处理
     theme: Mapped[str] = mapped_column(String(16), default="system", nullable=False)
+    # MCP 广场「我的收藏」：存能力 id 数组
+    mcp_favorites_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    # 左侧导航「我的收藏」：存页面路径数组，按收藏顺序排列
+    nav_favorites_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
 
 class ReferenceAsset(Base):

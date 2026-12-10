@@ -171,6 +171,10 @@ def _ensure_columns(engine: Engine) -> None:
         "analysis_json": "ALTER TABLE skills ADD COLUMN analysis_json TEXT",
         "analysis_generated_at": "ALTER TABLE skills ADD COLUMN analysis_generated_at DATETIME",
     }
+    preference_statements = {
+        "mcp_favorites_json": "ALTER TABLE admin_preferences ADD COLUMN mcp_favorites_json TEXT DEFAULT '[]' NOT NULL",
+        "nav_favorites_json": "ALTER TABLE admin_preferences ADD COLUMN nav_favorites_json TEXT DEFAULT '[]' NOT NULL",
+    }
     with engine.begin() as connection:
         account_columns = {
             row[1] for row in connection.execute(text("PRAGMA table_info(upstream_accounts)"))
@@ -202,6 +206,12 @@ def _ensure_columns(engine: Engine) -> None:
         skill_columns = {row[1] for row in connection.execute(text("PRAGMA table_info(skills)"))}
         for column, statement in skill_statements.items():
             if column not in skill_columns:
+                connection.execute(text(statement))
+        preference_columns = {
+            row[1] for row in connection.execute(text("PRAGMA table_info(admin_preferences)"))
+        }
+        for column, statement in preference_statements.items():
+            if column not in preference_columns:
                 connection.execute(text(statement))
         daily_stats_columns = {
             row[1] for row in connection.execute(text("PRAGMA table_info(request_log_daily_stats)"))
