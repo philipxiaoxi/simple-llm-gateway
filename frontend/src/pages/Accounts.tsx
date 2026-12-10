@@ -24,6 +24,7 @@ import { Can, useCan } from '../lib/session'
 import { MIN_PASSWORD_LENGTH, RISK_LEVELS, cn, errorMessage, formatEmbeddedTimes, formatTime, modelCapsHint } from '../lib/utils'
 import { FilterBar } from '../components/filter-bar'
 import { InfoMasonry } from '../components/InfoMasonry'
+import { QuotaDetail } from '../components/quota-detail'
 
 const QUOTA_WARN_HIGH = 90
 const QUOTA_WARN_MEDIUM = 70
@@ -681,24 +682,28 @@ function PinButton({
 function ModelList({
   models,
   expanded,
+  twoColumn,
   onToggle,
   onEdit,
   onToggleEnabled,
 }: {
   models: ModelCaps[]
   expanded: boolean
+  /** 详情页空间更宽，用两列展示，一屏能看到更多模型 */
+  twoColumn?: boolean
   onToggle: () => void
   onEdit: (model: ModelCaps) => void
   onToggleEnabled: (model: ModelCaps) => void
 }) {
   const canManage = useCan('accounts:models_manage')
-  const visible = expanded ? models : models.slice(0, MODELS_COLLAPSED_COUNT)
-  const hasMore = models.length > MODELS_COLLAPSED_COUNT
+  const collapsedCount = twoColumn ? 12 : MODELS_COLLAPSED_COUNT
+  const visible = expanded ? models : models.slice(0, collapsedCount)
+  const hasMore = models.length > collapsedCount
   const enabledCount = models.filter((model) => model.enabled !== false).length
 
   return (
     <div>
-      <div className="flex flex-col gap-1.5">
+      <div className={cn('grid gap-1.5', twoColumn && 'sm:grid-cols-2')}>
         {visible.map((model) => {
           const enabled = model.enabled !== false
           const hint = modelCapsHint(model)
@@ -1709,11 +1714,11 @@ const AUTH_TYPE_LABELS: Record<string, string> = {
   oauth: 'OAuth',
 }
 
-function DetailRow({ label, children }: { label: string; children: ReactNode }) {
+function InfoField({ label, children, span }: { label: string; children: ReactNode; span?: boolean }) {
   return (
-    <div className="grid gap-1 border-b border-line/70 py-2.5 last:border-b-0 sm:grid-cols-[7.5rem_minmax(0,1fr)] sm:items-start sm:gap-3">
+    <div className={cn('min-w-0', span && 'col-span-2')}>
       <div className="text-xs text-mist">{label}</div>
-      <div className="min-w-0 break-words text-sm text-paper">{children}</div>
+      <div className="mt-0.5 min-w-0 break-words text-sm text-paper">{children}</div>
     </div>
   )
 }
@@ -1750,7 +1755,7 @@ function AccountDetailPage({
   onToggleModel: (model: ModelCaps) => void
 }) {
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <Button type="button" variant="ghost" size="sm" className="px-0" onClick={onBack}>
           返回账号列表
@@ -1794,115 +1799,140 @@ function AccountDetailPage({
             {account.last_probe_ok === false ? <Badge tone="bad">探测失败</Badge> : null}
             {account.pinned ? <Badge tone="info">特别关心</Badge> : null}
           </div>
-          <div className="grid gap-3 xl:grid-cols-2">
-            <Card>
-              <div className="mb-1 text-xs uppercase tracking-[0.16em] text-mist">账号信息</div>
-              <DetailRow label="显示名">{account.name}</DetailRow>
-              <DetailRow label="供应商">
-                {providers.find((item) => item.id === account.provider)?.label ?? account.provider}
-                <span className="ml-2 font-mono text-xs text-mist">{account.provider}</span>
-              </DetailRow>
-              <DetailRow label="来源">{account.source === 'agent' ? '网关代理' : '上游账号'}</DetailRow>
-              <DetailRow label="鉴权">{AUTH_TYPE_LABELS[account.auth_type] ?? account.auth_type}</DetailRow>
-              <DetailRow label="状态">{account.status === 'active' ? '启用' : '停用'}</DetailRow>
-              <DetailRow label="风险">
-                {RISK_LEVELS[account.risk_level]?.label ?? account.risk_level}
-                <div className="mt-0.5 text-xs text-mist">{RISK_LEVELS[account.risk_level]?.hint}</div>
-              </DetailRow>
-              <DetailRow label="特别关心">{account.pinned ? '已置顶' : '未标记'}</DetailRow>
-              <DetailRow label="创建时间">{formatTime(account.created_at)}</DetailRow>
-            </Card>
-            <Card>
-              <div className="mb-1 text-xs uppercase tracking-[0.16em] text-mist">连接与凭证</div>
-              <DetailRow label="Base URL">
-                <span className="font-mono text-xs">{account.base_url}</span>
-              </DetailRow>
-              <DetailRow label="官网">
-                {account.website_url ? (
-                  <a
-                    className="inline-flex max-w-full items-center gap-1 text-signal hover:underline"
-                    href={account.website_url}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    <span className="truncate">{account.website_url}</span>
-                    <ExternalLink className="h-3 w-3 shrink-0" />
-                  </a>
-                ) : (
-                  <span className="text-mist">未填写</span>
-                )}
-              </DetailRow>
-              <DetailRow label="凭证">{account.has_credential ? '已配置' : '缺少凭证'}</DetailRow>
-              <DetailRow label="请求头伪装">
-                {account.header_spoof && account.header_spoof !== 'none'
-                  ? HEADER_SPOOF_LABELS[account.header_spoof] || account.header_spoof
-                  : '关闭'}
-              </DetailRow>
-              <DetailRow label="模型前缀">
-                <span className="font-mono text-xs">{account.model_prefix || '未设置'}</span>
-              </DetailRow>
-              {account.agent_route_id ? (
-                <DetailRow label="代理路由">
-                  <span className="font-mono text-xs">{account.agent_route_id}</span>
-                </DetailRow>
+
+          {/* PC 端左右分栏：主区放额度与模型，侧栏放资料与探测，减少空白并让长内容同屏 */}
+          <div className="grid gap-4 xl:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)]">
+            <div className="min-w-0 space-y-4">
+              {supportsQuota ? (
+                <Card>
+                  <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+                    <div className="text-xs uppercase tracking-[0.16em] text-mist">额度</div>
+                    <div className="font-mono text-[11px] tabular-nums text-mist-soft">
+                      {account.quota_updated_at ? `更新于 ${formatTime(account.quota_updated_at)}` : '尚未刷新'}
+                    </div>
+                  </div>
+                  <QuotaDetail items={account.quota?.items ?? []} message={account.quota?.message} />
+                </Card>
               ) : null}
-              {account.auth_type === 'oauth' ? (
-                <DetailRow label="授权到期">
-                  {account.oauth_expires_at ? formatTime(account.oauth_expires_at) : '未授权或不会过期'}
-                </DetailRow>
-              ) : null}
-            </Card>
-            <Card>
-              <div className="mb-1 text-xs uppercase tracking-[0.16em] text-mist">探测</div>
-              <DetailRow label="结果">
-                {account.last_probe_ok == null ? '还没有探测' : account.last_probe_ok ? '正常' : '失败'}
-              </DetailRow>
-              <DetailRow label="耗时">
-                {account.last_probe_latency_ms != null ? `${account.last_probe_latency_ms}ms` : '无'}
-              </DetailRow>
-              <DetailRow label="时间">{formatTime(account.last_probe_at)}</DetailRow>
-              <DetailRow label="返回">
-                <span className="whitespace-pre-wrap font-mono text-xs">
-                  {account.last_probe_message?.trim() || '无'}
-                </span>
-              </DetailRow>
-            </Card>
-            {supportsQuota ? (
-              <Card>
-                <div className="mb-2 text-xs uppercase tracking-[0.16em] text-mist">
-                  额度{account.quota_updated_at ? ` · ${formatTime(account.quota_updated_at)}` : ''}
+
+              <Card className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0 text-xs uppercase tracking-[0.16em] text-mist">
+                    模型
+                    {account.models?.length ? ` · ${account.models.length} 个` : ''}
+                    {account.models_updated_at ? ` · ${formatTime(account.models_updated_at)}` : ''}
+                  </div>
+                  <Can code="accounts:models_manage">
+                    <Button type="button" variant="line" size="sm" onClick={onAddModel}>
+                      添加模型
+                    </Button>
+                  </Can>
                 </div>
-                {account.quota?.items?.length ? (
-                  <QuotaItems items={account.quota.items} />
+                {account.models?.length ? (
+                  <ModelList
+                    models={account.models}
+                    expanded={expanded}
+                    twoColumn
+                    onToggle={onToggleModels}
+                    onEdit={onEditModel}
+                    onToggleEnabled={onToggleModel}
+                  />
                 ) : (
-                  <div className="text-sm text-mist">{account.quota?.message || '还没有额度，点「刷新额度」拉取。'}</div>
+                  <div className="text-sm text-mist">还没有模型，点「获取模型」从上游拉取并入库。</div>
                 )}
               </Card>
-            ) : null}
-          </div>
-          <Card className="space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div className="text-xs uppercase tracking-[0.16em] text-mist">
-                  模型{account.models_updated_at ? ` · ${formatTime(account.models_updated_at)}` : ''}
+            </div>
+
+            <div className="min-w-0 space-y-4">
+              <Card>
+                <div className="mb-3 text-xs uppercase tracking-[0.16em] text-mist">账号资料</div>
+                <div className="grid grid-cols-2 gap-x-4 gap-y-3">
+                  <InfoField label="供应商">
+                    <span className="truncate">
+                      {providers.find((item) => item.id === account.provider)?.label ?? account.provider}
+                    </span>
+                    <div className="truncate font-mono text-[11px] text-mist">{account.provider}</div>
+                  </InfoField>
+                  <InfoField label="来源">{account.source === 'agent' ? '网关代理' : '上游账号'}</InfoField>
+                  <InfoField label="鉴权">{AUTH_TYPE_LABELS[account.auth_type] ?? account.auth_type}</InfoField>
+                  <InfoField label="状态">{account.status === 'active' ? '启用' : '停用'}</InfoField>
+                  <InfoField label="风险" span>
+                    {RISK_LEVELS[account.risk_level]?.label ?? account.risk_level}
+                    <div className="text-xs text-mist">{RISK_LEVELS[account.risk_level]?.hint}</div>
+                  </InfoField>
+                  <InfoField label="凭证">{account.has_credential ? '已配置' : '缺少凭证'}</InfoField>
+                  <InfoField label="请求头伪装">
+                    {account.header_spoof && account.header_spoof !== 'none'
+                      ? HEADER_SPOOF_LABELS[account.header_spoof] || account.header_spoof
+                      : '关闭'}
+                  </InfoField>
+                  <InfoField label="模型前缀">
+                    <span className="font-mono text-xs">{account.model_prefix || '未设置'}</span>
+                  </InfoField>
+                  <InfoField label="特别关心">{account.pinned ? '已置顶' : '未标记'}</InfoField>
+                  <InfoField label="Base URL" span>
+                    <span className="break-all font-mono text-xs">{account.base_url}</span>
+                  </InfoField>
+                  <InfoField label="官网" span>
+                    {account.website_url ? (
+                      <a
+                        className="inline-flex max-w-full items-center gap-1 text-signal hover:underline"
+                        href={account.website_url}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        <span className="truncate" title={account.website_url}>
+                          {account.website_url}
+                        </span>
+                        <ExternalLink className="h-3 w-3 shrink-0" />
+                      </a>
+                    ) : (
+                      <span className="text-mist">未填写</span>
+                    )}
+                  </InfoField>
+                  {account.agent_route_id ? (
+                    <InfoField label="代理路由" span>
+                      <span className="break-all font-mono text-xs">{account.agent_route_id}</span>
+                    </InfoField>
+                  ) : null}
+                  {account.auth_type === 'oauth' ? (
+                    <InfoField label="授权到期">
+                      {account.oauth_expires_at ? formatTime(account.oauth_expires_at) : '未授权或不会过期'}
+                    </InfoField>
+                  ) : null}
+                  <InfoField label="创建时间" span>
+                    {formatTime(account.created_at)}
+                  </InfoField>
                 </div>
-                <Can code="accounts:models_manage">
-                  <Button type="button" variant="line" size="sm" onClick={onAddModel}>
-                    添加模型
-                  </Button>
-                </Can>
-              </div>
-              {account.models?.length ? (
-                <ModelList
-                  models={account.models}
-                  expanded={expanded}
-                  onToggle={onToggleModels}
-                  onEdit={onEditModel}
-                  onToggleEnabled={onToggleModel}
-                />
-              ) : (
-                <div className="text-sm text-mist">还没有模型，点「获取模型」从上游拉取并入库。</div>
-              )}
-            </Card>
+              </Card>
+
+              <Card>
+                <div className="mb-3 text-xs uppercase tracking-[0.16em] text-mist">最近探测</div>
+                <div className="grid grid-cols-2 gap-x-4 gap-y-3">
+                  <InfoField label="结果">
+                    {account.last_probe_ok == null ? (
+                      '还没有探测'
+                    ) : account.last_probe_ok ? (
+                      <span className="text-signal">正常</span>
+                    ) : (
+                      <span className="text-danger">失败</span>
+                    )}
+                  </InfoField>
+                  <InfoField label="耗时">
+                    {account.last_probe_latency_ms != null ? `${account.last_probe_latency_ms}ms` : '无'}
+                  </InfoField>
+                  <InfoField label="时间" span>
+                    {formatTime(account.last_probe_at)}
+                  </InfoField>
+                  <InfoField label="返回" span>
+                    <div className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-md bg-ink/40 p-2 font-mono text-xs">
+                      {account.last_probe_message?.trim() || '无'}
+                    </div>
+                  </InfoField>
+                </div>
+              </Card>
+            </div>
+          </div>
         </>
       ) : null}
     </div>

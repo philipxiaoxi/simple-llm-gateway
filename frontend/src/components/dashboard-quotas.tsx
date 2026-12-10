@@ -3,104 +3,30 @@ import { useQueryClient } from '@tanstack/react-query'
 import { ArrowUpRight, ChevronDown, ChevronUp, GripVertical, ListOrdered, RefreshCw } from 'lucide-react'
 import { Link } from 'react-router-dom'
 
-import { api, type DashboardQuotaAccount, type DashboardQuotaItem } from '../lib/api'
+import { api, type DashboardQuotaAccount } from '../lib/api'
 import { useSession } from '../lib/session'
+import { parseQuotaItems, percentLabel, quotaTone, resetCountdown, type QuotaNote, type QuotaWindow } from '../lib/quota'
 import { notifyBad, notifyOk } from '../lib/toast'
 import { cn, errorMessage, formatTime } from '../lib/utils'
 import { Badge, Button, Card, Sheet } from './ui'
 
-/** 额度卡里的一个计费窗口（5 小时 / 周 / 月，或服务商自定义的限额项）。 */
-type QuotaWindow = {
-  label: string
-  percent: number
-  used?: number
-  limit?: number
-  resetAt?: string
-  note?: string
-}
-
-type QuotaNote = { label: string; value: string }
-
-type ParsedQuota = {
-  windows: QuotaWindow[]
-  notes: QuotaNote[]
-}
-
-const RESET_PATTERN = /重置时间：(\S+)/
-const MONEY_PATTERN = /\$([\d.]+)\s*\/\s*\$([\d.]+)/
-
 /** 所有额度卡共用的最小高度：内容可以不同，卡片尺寸保持一致，网格才能对齐。 */
 const CARD_HEIGHT = 'md:min-h-[15rem]'
 
-/** 把后端扁平的 items 还原成「窗口 + 说明」，进度条与同名文本自动配对。 */
-function parseQuota(items: DashboardQuotaItem[]): ParsedQuota {
-  const windows: QuotaWindow[] = []
-  const notes: QuotaNote[] = []
-  for (const item of items) {
-    const value = String(item.value ?? '')
-    if (item.type === 'progress') {
-      const percent = Math.min(Math.max(Number(item.value) || 0, 0), 100)
-      windows.push({ label: item.label, percent })
-      continue
-    }
-    const target = windows.findLast((window) => window.label === item.label)
-    if (!target) {
-      notes.push({ label: item.label, value })
-      continue
-    }
-    const money = value.match(MONEY_PATTERN)
-    if (money) {
-      target.used = Number(money[1])
-      target.limit = Number(money[2])
-    }
-    const reset = value.match(RESET_PATTERN)
-    if (reset) target.resetAt = reset[1]
-    // 去掉已单独展示的金额与重置时间，剩料作为补充说明
-    const rest = value
-      .replace(MONEY_PATTERN, '')
-      .replace(RESET_PATTERN, '')
-      .replace(/[·\s]+$/g, '')
-      .replace(/^[·\s]+/g, '')
-      .trim()
-    if (rest) target.note = rest
-  }
-  return { windows, notes }
-}
-
-/** 百分比展示：整数不补 .0，带小数的保留一位。 */
-function percentLabel(percent: number) {
-  return Number.isInteger(percent) ? String(percent) : percent.toFixed(1)
-}
+const TONE_TEXT = { ok: 'text-signal', warn: 'text-warn', danger: 'text-danger' } as const
+const TONE_BAR = { ok: 'bg-signal', warn: 'bg-warn', danger: 'bg-danger' } as const
+const TONE_STROKE = { ok: 'stroke-signal', warn: 'stroke-warn', danger: 'stroke-danger' } as const
 
 function toneClass(percent: number) {
-  if (percent >= 85) return 'text-danger'
-  if (percent >= 60) return 'text-warn'
-  return 'text-signal'
+  return TONE_TEXT[quotaTone(percent)]
 }
 
 function toneBar(percent: number) {
-  if (percent >= 85) return 'bg-danger'
-  if (percent >= 60) return 'bg-warn'
-  return 'bg-signal'
+  return TONE_BAR[quotaTone(percent)]
 }
 
 function toneStroke(percent: number) {
-  if (percent >= 85) return 'stroke-danger'
-  if (percent >= 60) return 'stroke-warn'
-  return 'stroke-signal'
-}
-
-/** 重置倒计时：跨时区只看时间差，避免用户还要自己换算 UTC。 */
-function resetCountdown(resetAt: string | undefined) {
-  if (!resetAt) return ''
-  const target = Date.parse(resetAt)
-  if (Number.isNaN(target)) return ''
-  const diff = target - Date.now()
-  if (diff <= 0) return '即将重置'
-  const hours = diff / 3_600_000
-  if (hours < 1) return `${Math.max(1, Math.round(diff / 60_000))} 分钟后重置`
-  if (hours < 48) return `${Math.floor(hours)} 小时后重置`
-  return `${Math.floor(hours / 24)} 天后重置`
+  return TONE_STROKE[quotaTone(percent)]
 }
 
 function updatedLabel(value: string | null | undefined) {
@@ -583,7 +509,7 @@ export function DashboardQuotas({
       ) : (
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           {visible.map((account) => {
-            const parsed = parseQuota(account.items)
+            const parsed = parseQuotaItems(account.items)
             if (!parsed.windows.length && !parsed.notes.length) {
               return (
                 <EmptyQuotaCard
