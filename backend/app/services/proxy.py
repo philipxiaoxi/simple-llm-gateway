@@ -528,7 +528,9 @@ async def handle_chat(
     # Responses 请求里若历史带工具调用，需要在 assistant 消息上回传 reasoning_content；
     # 而 Responses 协议直透会把注入旁路掉，所以这类请求改走 Chat Completions 上游后再转回
     # Responses 结构（其余 Responses 请求继续走 litellm 的 Responses 桥接）。
-    responses_via_chat = protocol == "openai_responses" and messages_need_reasoning_replay(messages)
+    responses_via_chat = protocol == "openai_responses" and (
+        messages_need_reasoning_replay(messages) or get_provider(account.provider).responses_via_chat
+    )
     if responses_via_chat:
         extra = responses_extra_to_chat(body)
         if stream:

@@ -1113,9 +1113,16 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(payload),
     }),
-  oauthStart: (id: number) => request<{ authorize_url: string; needs_paste: boolean }>(`/api/admin/accounts/${id}/oauth/start`),
+  oauthStart: (id: number) =>
+    request<{
+      authorize_url: string
+      needs_paste: boolean
+      flow: 'xai' | 'google'
+      provider: string
+      provider_label: string
+    }>(`/api/admin/accounts/${id}/oauth/start`),
   completeOauth: (payload: { account_id?: number; callback_url?: string; code?: string; state?: string }) =>
-    request<{ ok: boolean }>('/api/admin/oauth/grok/callback', { method: 'POST', body: JSON.stringify(payload) }),
+    request<{ ok: boolean }>('/api/admin/oauth/callback', { method: 'POST', body: JSON.stringify(payload) }),
   keys: (sort: ApiKeySort = 'last_used') => request<ApiKeyItem[]>(`/api/admin/keys?sort=${sort}`),
   keyUsage: () => request<{ items: KeyUsageItem[] }>('/api/admin/keys/usage'),
   createKey: (payload: {

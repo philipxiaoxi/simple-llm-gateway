@@ -1145,6 +1145,8 @@ export function AccountsPage() {
   const [oauthPaste, setOauthPaste] = useState('')
   const [oauthDialog, setOauthDialog] = useState(false)
   const [oauthAccountId, setOauthAccountId] = useState<number | null>(null)
+  const [oauthFlow, setOauthFlow] = useState<'xai' | 'google'>('xai')
+  const [oauthLabel, setOauthLabel] = useState('Grok')
   const [expandedModels, setExpandedModels] = useState<Set<number>>(new Set())
   const [editingModel, setEditingModel] = useState<{ accountId: number; model: ModelCaps } | null>(null)
   const [customModelAccountId, setCustomModelAccountId] = useState<number | null>(null)
@@ -1243,15 +1245,25 @@ export function AccountsPage() {
     setBusyId(id)
     try {
       const result = await api.oauthStart(id)
+      setOauthFlow(result.flow)
+      setOauthLabel(result.provider_label || result.provider)
       const popup = window.open(result.authorize_url, '_blank')
       if (popup) popup.opener = null
       if (result.needs_paste) {
         setOauthPaste('')
         setOauthAccountId(id)
         setOauthDialog(true)
-        notifyInfo(popup ? '已打开 xAI 授权页。确认后把页面上的代码或 API Key 粘回来。' : '弹窗被拦截，请允许后再点一次，或手动打开授权页。')
+        const hint =
+          result.flow === 'google'
+            ? '授权完成后浏览器会跳到打不开的 localhost 页面，把地址栏整条链接粘回来。'
+            : '确认后把页面上的代码或 API Key 粘回来。'
+        notifyInfo(popup ? `已打开 ${result.provider_label} 授权页。${hint}` : '弹窗被拦截，请允许后再点一次，或手动打开授权页。')
       } else {
-        notifyInfo(popup ? '已打开 xAI 授权页，完成授权后会回到本站。' : '弹窗被拦截，请允许弹窗后再点一次「去授权」。')
+        notifyInfo(
+          popup
+            ? `已打开 ${result.provider_label} 授权页，完成授权后会回到本站。`
+            : '弹窗被拦截，请允许弹窗后再点一次「去授权」。',
+        )
       }
     } catch (error) {
       notifyBad(errorMessage(error, '无法开始授权'))
@@ -1383,6 +1395,8 @@ export function AccountsPage() {
           setOauthPaste={setOauthPaste}
           oauthAccountId={oauthAccountId}
           setOauthAccountId={setOauthAccountId}
+          oauthFlow={oauthFlow}
+          oauthLabel={oauthLabel}
           queryClient={queryClient}
         />
       </>
@@ -1555,6 +1569,8 @@ export function AccountsPage() {
         setOauthPaste={setOauthPaste}
         oauthAccountId={oauthAccountId}
         setOauthAccountId={setOauthAccountId}
+        oauthFlow={oauthFlow}
+        oauthLabel={oauthLabel}
         queryClient={queryClient}
       />
     </div>
@@ -1579,6 +1595,8 @@ function AccountDialogs({
   setOauthPaste,
   oauthAccountId,
   setOauthAccountId,
+  oauthFlow,
+  oauthLabel,
   queryClient,
 }: {
   providers: Provider[]
@@ -1598,6 +1616,8 @@ function AccountDialogs({
   setOauthPaste: (value: string) => void
   oauthAccountId: number | null
   setOauthAccountId: (value: number | null) => void
+  oauthFlow: 'xai' | 'google'
+  oauthLabel: string
   queryClient: ReturnType<typeof useQueryClient>
 }) {
   return (
@@ -1658,22 +1678,38 @@ function AccountDialogs({
         />
       ) : null}
       {oauthDialog ? (
-        <Dialog title="完成 Grok 授权" onClose={() => setOauthDialog(false)}>
+        <Dialog title={`完成 ${oauthLabel} 授权`} onClose={() => setOauthDialog(false)}>
           <div className="space-y-3">
             <p className="text-sm text-mist">
-              登录后页面常常不会跳到 127.0.0.1，而是停在授权页并给出一段代码或 API Key。把
-              <span className="text-paper"> 页面上显示的那段 </span>
-              粘到下面，不要粘授权页网址本身。如果地址栏已经变成
-              <span className="font-mono text-paper"> 127.0.0.1:56121/callback?...</span>
-              ，也可以粘完整链接。粘授权码或回调链接才能自动续期；粘
-              <span className="font-mono text-paper"> xai- </span>
-              API Key 不会过期，也没有 refresh。
+              {oauthFlow === 'google' ? (
+                <>
+                  授权完成后浏览器会跳到
+                  <span className="font-mono text-paper"> http://localhost:8086/?code=... </span>
+                  这个打不开的页面，把地址栏里
+                  <span className="text-paper"> 整条链接 </span>
+                  复制下来粘到这里，不要只粘 code 片段。授权用哪个 Google 账号，额度就记在哪个账号名下。
+                </>
+              ) : (
+                <>
+                  登录后页面常常不会跳到 127.0.0.1，而是停在授权页并给出一段代码或 API Key。把
+                  <span className="text-paper"> 页面上显示的那段 </span>
+                  粘到下面，不要粘授权页网址本身。如果地址栏已经变成
+                  <span className="font-mono text-paper"> 127.0.0.1:56121/callback?...</span>
+                  ，也可以粘完整链接。粘授权码或回调链接才能自动续期；粘
+                  <span className="font-mono text-paper"> xai- </span>
+                  API Key 不会过期，也没有 refresh。
+                </>
+              )}
             </p>
-            <Field label="授权码 / API Key / 回调链接">
+            <Field label={oauthFlow === 'google' ? '回调链接' : '授权码 / API Key / 回调链接'}>
               <Input
                 value={oauthPaste}
                 onChange={(event) => setOauthPaste(event.target.value)}
-                placeholder="xai-... 或授权码，或 http://127.0.0.1:56121/callback?code=..."
+                placeholder={
+                  oauthFlow === 'google'
+                    ? 'http://localhost:8086/?state=...&code=...'
+                    : 'xai-... 或授权码，或 http://127.0.0.1:56121/callback?code=...'
+                }
               />
             </Field>
             <div className="flex justify-end gap-2 pt-2">
@@ -1693,7 +1729,7 @@ function AccountDialogs({
                     setOauthDialog(false)
                     setOauthPaste('')
                     setOauthAccountId(null)
-                    notifyOk('Grok 授权成功，凭证已保存。')
+                    notifyOk(`${oauthLabel} 授权成功，凭证已保存。`)
                   } catch (error) {
                     notifyBad(errorMessage(error, '兑换授权失败'))
                   }

@@ -81,6 +81,26 @@ class Settings(BaseSettings):
     xai_oauth_token_url: str = "https://auth.x.ai/oauth2/token"
     xai_oauth_redirect_uri: str = "http://127.0.0.1:56121/callback"
     xai_oauth_scope: str = "openid profile email offline_access grok-cli:access api:access"
+    # ---- Google / Antigravity OAuth（把 AI Pro / Ultra 订阅额度接进网关）----
+    # Antigravity 桌面客户端的 OAuth 凭据不随仓库分发，必须用环境变量注入；
+    # 取值方式见 docs/antigravity-oauth.md（上游改版时也要跟着换）。
+    gemini_oauth_client_id: str = ""
+    gemini_oauth_client_secret: str = ""
+    gemini_oauth_authorize_url: str = "https://accounts.google.com/o/oauth2/v2/auth"
+    gemini_oauth_token_url: str = "https://oauth2.googleapis.com/token"
+    # 回调与官方 Antigravity 客户端一致：loopback 根路径，网关收不到，后台粘贴链接
+    gemini_oauth_redirect_uri: str = "http://localhost:8086"
+    gemini_oauth_scope: str = (
+        "https://www.googleapis.com/auth/cloud-platform "
+        "https://www.googleapis.com/auth/userinfo.email"
+    )
+    antigravity_base_url: str = "https://cloudcode-pa.googleapis.com"
+    # 官方调用链是 daily → prod，日常用 prod，失败时按这个列表降级
+    antigravity_fallback_base_urls: str = "https://daily-cloudcode-pa.googleapis.com"
+    # 实测的产品 UA，改版本号或登录方式时要同步
+    antigravity_user_agent: str = (
+        "antigravity/cli/1.5.18 (aidev_client; os_type=linux; arch=amd64; cl=1030252320; auth_method=consumer)"
+    )
     # ---- 语音输入（手机 → 电脑）----
     # 阿里云百炼（DashScope）API Key，格式 sk-ws-…，只存服务端，绝不下发到浏览器
     aliyun_dashscope_api_key: str = ""

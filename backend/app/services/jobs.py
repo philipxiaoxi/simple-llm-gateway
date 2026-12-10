@@ -11,7 +11,7 @@ from app.clock import utcnow
 from app.config import get_settings
 from app.db import get_session_factory
 from app.services import dashboard_stats as dashboard_stats_service
-from app.services import grok_oauth, model_caps, quota, read_cache
+from app.services import gemini_oauth, grok_oauth, model_caps, quota, read_cache
 from app.services import leaderboard as leaderboard_service
 from app.services import mcp_stats as mcp_stats_service
 from app.services.job_settings import get_job_int, get_job_params, update_job_params
@@ -57,7 +57,7 @@ JOB_META = {
         "source_url": None,
     },
     JOB_OAUTH: {
-        "name": "Grok OAuth 刷新",
+        "name": "OAuth Token 刷新",
         "description": "在 access token 即将过期时，用 refresh token 换新。",
         "kind": "loop",
         "source_url": None,
@@ -236,7 +236,8 @@ async def _execute(job_id: str) -> dict[str, Any]:
         return {"message": f"已刷新 {refreshed} 个账号额度", "refreshed": refreshed}
     if job_id == JOB_OAUTH:
         refreshed = await grok_oauth.refresh_expiring_oauth_tokens()
-        return {"message": f"已刷新 {refreshed} 个 Grok Token", "refreshed": refreshed}
+        refreshed += await gemini_oauth.refresh_expiring_tokens()
+        return {"message": f"已刷新 {refreshed} 个 OAuth Token", "refreshed": refreshed}
     if job_id == JOB_LEADERBOARD:
         session = get_session_factory()()
         try:
@@ -426,6 +427,8 @@ def _oauth_snapshot() -> dict[str, Any]:
     session = get_session_factory()()
     try:
         stats = grok_oauth.oauth_token_stats(session, soon_seconds=soon)
+        google_due = len(gemini_oauth.accounts_due_for_refresh(session, soon_seconds=soon))
+        stats["due_count"] = int(stats["due_count"]) + google_due
     finally:
         session.close()
     return {

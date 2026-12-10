@@ -215,6 +215,7 @@ def accounts_due_for_oauth_refresh(
     *,
     now: datetime | None = None,
     soon_seconds: int | None = None,
+    providers: tuple[str, ...] = ("grok",),
 ) -> list[UpstreamAccount]:
     if soon_seconds is None:
         soon_seconds = oauth_refresh_soon_seconds()
@@ -222,7 +223,7 @@ def accounts_due_for_oauth_refresh(
     rows = db.scalars(
         select(UpstreamAccount)
         .options(joinedload(UpstreamAccount.oauth_token))
-        .where(UpstreamAccount.status == "active")
+        .where(UpstreamAccount.status == "active", UpstreamAccount.provider.in_(providers))
     ).all()
     due: list[UpstreamAccount] = []
     for account in rows:

@@ -7,7 +7,15 @@ def test_list_providers(client: TestClient, auth_headers: dict[str, str]) -> Non
     response = client.get("/api/admin/providers", headers=auth_headers)
     assert response.status_code == 200
     ids = {item["id"] for item in response.json()}
-    assert ids == {"opencode_go", "grok", "deepseek", "zhipu", "openai_generic", "anthropic_generic"}
+    assert ids == {
+        "opencode_go",
+        "grok",
+        "deepseek",
+        "zhipu",
+        "openai_generic",
+        "anthropic_generic",
+        "antigravity",
+    }
     by_id = {item["id"]: item for item in response.json()}
     assert by_id["openai_generic"]["label"] == "通用 OpenAI"
     assert by_id["openai_generic"]["base_url"] == "https://api.openai.com/v1"

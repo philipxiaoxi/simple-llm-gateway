@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from app.providers.anthropic_generic import AnthropicGenericProvider
+from app.providers.antigravity import AntigravityProvider
 from app.providers.base import Provider
 from app.providers.deepseek import DeepSeekProvider
 from app.providers.grok import GrokProvider
@@ -36,3 +37,4 @@ register_provider(DeepSeekProvider())
 register_provider(ZhipuProvider())
 register_provider(OpenAIGenericProvider())
 register_provider(AnthropicGenericProvider())
+register_provider(AntigravityProvider())

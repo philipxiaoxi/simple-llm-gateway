@@ -67,6 +67,8 @@ class Provider:
     default_base_url: str
     default_models: list[str] = []
     upstream_protocol: str = "openai"
+    # 上游没有 Responses 桥接能力时置 True：/v1/responses 请求先落到 Chat 协议再转回去
+    responses_via_chat: bool = False
 
     def openai_api_base(self, base_url: str) -> str:
         # 不主动补 /v1：有的上游 API 版本不是 v1（如 /v4），按用户填写的 base URL 原样使用
