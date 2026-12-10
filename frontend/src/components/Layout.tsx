@@ -339,12 +339,15 @@ function SidebarNavItem({
   link,
   collapsed,
   favorite,
+  suppressActive = false,
   onToggleFavorite,
   onNavigate,
 }: {
   link: NavItem
   collapsed: boolean
   favorite: boolean
+  /** 同一入口已展示在「我的收藏」时，原分组里的副本不再高亮，避免两处同时点亮 */
+  suppressActive?: boolean
   onToggleFavorite: (path: string) => void
   onNavigate: () => void
 }) {
@@ -363,13 +366,15 @@ function SidebarNavItem({
             collapsed
               ? 'lg:h-10 lg:w-10 lg:justify-center lg:p-0'
               : 'lg:mx-0 lg:h-9 lg:w-auto lg:justify-start lg:py-0 lg:pl-2.5 lg:pr-9',
-            isActive
+            isActive && !suppressActive
               ? 'bg-signal/15 text-signal ring-1 ring-inset ring-signal/25'
               : 'text-mist hover:bg-elevate hover:text-paper',
           )
         }
       >
-        {({ isActive }) => (
+        {({ isActive: routeActive }) => {
+          const isActive = routeActive && !suppressActive
+          return (
           <>
             {isActive && !collapsed ? (
               <span
@@ -384,7 +389,8 @@ function SidebarNavItem({
             />
             <span className={cn('truncate md:hidden', collapsed ? 'lg:hidden' : 'lg:inline')}>{link.label}</span>
           </>
-        )}
+          )
+        }}
       </NavLink>
       <button
         type="button"
@@ -397,14 +403,14 @@ function SidebarNavItem({
           onToggleFavorite(link.to)
         }}
         className={cn(
-          'absolute right-1.5 top-1/2 z-10 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md transition md:hidden',
+          'absolute right-1 top-1/2 z-10 inline-flex h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md transition md:hidden',
           !collapsed && 'lg:inline-flex',
           favorite
             ? 'text-signal'
             : 'text-mist-soft md:opacity-0 md:group-hover/nav:opacity-100 md:focus-visible:opacity-100',
         )}
       >
-        <Star size={13} className={cn(favorite && 'fill-current')} />
+        <Star size={16} className={cn(favorite && 'fill-current')} />
       </button>
     </div>
   )
@@ -449,6 +455,12 @@ export function Layout() {
     const byPath = new Map(navLinks.map((link) => [link.to, link]))
     return navFavorites.map((path) => byPath.get(path)).filter((link): link is NavItem => Boolean(link))
   }, [navFavorites, navLinks])
+  const favoritePaths = useMemo(() => new Set(favoriteLinks.map((link) => link.to)), [favoriteLinks])
+  // 当前页在收藏里时，收藏分组就在侧栏最上方，无需再滚动定位
+  const favoritesActive = useMemo(
+    () => favoriteLinks.some((link) => isPathActive(link.to, location.pathname)),
+    [favoriteLinks, location.pathname],
+  )
 
   function toggleNavFavorite(path: string) {
     const next = navFavorites.includes(path)
@@ -549,9 +561,11 @@ export function Layout() {
 
   // 路由变化、分组收起/展开后：把「当前分组」滚进可视区（连带组标题，避免只剩半截列表）
   useEffect(() => {
+    // 从「我的收藏」进入的页面高亮就在顶部，再滚一次会让侧栏向上跳
+    if (favoritesActive) return
     const node = document.querySelector<HTMLElement>('aside nav [data-active-group="true"]')
     node?.scrollIntoView({ block: 'nearest' })
-  }, [location.pathname, collapsed])
+  }, [location.pathname, collapsed, favoritesActive])
 
   function logout() {
     track('logout')
@@ -719,7 +733,7 @@ export function Layout() {
           aria-label="主导航"
         >
           {!normalizedQuery && favoriteLinks.length ? (
-            <div className="flex flex-col">
+            <div className="flex flex-col" data-active-group={favoritesActive ? 'true' : undefined}>
               <div
                 className={cn(
                   'flex items-center gap-1.5 px-2.5 pb-1 pt-3 text-[11px] uppercase tracking-[0.16em] text-signal md:hidden',
@@ -791,6 +805,7 @@ export function Layout() {
                       link={link}
                       collapsed={collapsed}
                       favorite={navFavorites.includes(link.to)}
+                      suppressActive={!normalizedQuery && favoritePaths.has(link.to)}
                       onToggleFavorite={toggleNavFavorite}
                       onNavigate={() => setOpen(false)}
                     />

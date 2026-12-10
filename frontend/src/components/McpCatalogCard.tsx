@@ -63,13 +63,13 @@ export function McpCatalogCard({
           onToggleFavorite()
         }}
         className={cn(
-          'absolute right-3 top-3 inline-flex h-8 w-8 items-center justify-center rounded-full border backdrop-blur transition',
+          'absolute right-3 top-3 inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border backdrop-blur transition',
           favorited
             ? 'border-signal/60 bg-signal/15 text-signal'
             : 'border-line bg-panel/85 text-mist hover:border-line-strong hover:text-paper',
         )}
       >
-        <Star size={15} className={cn(favorited && 'fill-current')} />
+        <Star size={18} className={cn(favorited && 'fill-current')} />
       </button>
     </div>
   )
