@@ -86,7 +86,7 @@ class AntigravityProvider(Provider):
     id = "antigravity"
     label = "Antigravity（Google AI Pro）"
     auth_type = "oauth"
-    default_base_url = "https://cloudcode-pa.googleapis.com"
+    default_base_url = "https://daily-cloudcode-pa.googleapis.com"
     default_models: list[str] = []
     responses_via_chat = True
 

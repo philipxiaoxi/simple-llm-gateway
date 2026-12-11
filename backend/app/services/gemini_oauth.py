@@ -331,7 +331,11 @@ def endpoint(base_url: str, path: str) -> str:
 
 
 def candidate_bases(account: UpstreamAccount) -> list[str]:
-    """账号填了 base_url 就只用它；否则按官方调用链 daily → prod 降级。"""
+    """账号填了 base_url 就以它为主端点，失败后仍按 daily → prod 的默认链降级。
+
+    账号的 base_url 由创建时的默认值写入，默认顺序调整后由 db.py 的数据迁移同步，
+    这里保持「有值即主端点」的语义，不做猜测。
+    """
     settings = get_settings()
     primary = (account.base_url or "").strip() or settings.antigravity_base_url
     bases = [primary.rstrip("/")]

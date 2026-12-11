@@ -3,7 +3,8 @@
 把个人 Google AI Pro / Ultra 订阅额度接进网关，对外仍然只暴露 OpenAI / Anthropic 两种协议。
 
 > **定位：自用试验功能，不是官方 API 通道。**
-> 上游是 Google 内部的 `cloudcode-pa.googleapis.com`，协议靠模拟 Antigravity 客户端实现；
+> 上游是 Google 内部的 `daily-cloudcode-pa.googleapis.com` / `cloudcode-pa.googleapis.com`，
+> 协议靠模拟 Antigravity 客户端实现；
 > 违反 Google 消费者条款，可能封号（封的是 Google 账号本身），也可能随时改协议导致不可用。
 >
 > 实现参照了开源项目 [AIClient2API](https://github.com/justlovemaki/AIClient2API) 的实测结论
@@ -23,14 +24,16 @@
    可从参考实现 [AIClient2API](https://github.com/justlovemaki/AIClient2API) 的
    `src/auth/gemini-oauth.js`（`gemini-antigravity` 配置项）获取，或按同样参数在
    Google Cloud Console 建一个桌面（Desktop）OAuth 客户端。
-1. 网关上能直连 `accounts.google.com`、`oauth2.googleapis.com`、`cloudcode-pa.googleapis.com`（不要依赖浏览器代理）。
+1. 网关上能直连 `accounts.google.com`、`oauth2.googleapis.com`、`daily-cloudcode-pa.googleapis.com`
+   与 `cloudcode-pa.googleapis.com`（两个 cloudcode 端点都要通，不要依赖浏览器代理）。
 2. 订阅账号是你自己的 Google 账号（App Store 内购也可以，订阅跟着 Google 账号走）。
 3. 不需要提前安装 Antigravity：项目缺失时后台「探测」会调 `onboardUser` 自动开通。
 
 ## 接入步骤
 
 1. 后台 → 上游账号 → 新建：供应商选 **Antigravity（Google AI Pro）**，Base URL 保持默认
-   （`https://cloudcode-pa.googleapis.com`，失败会自动降级到 `daily-cloudcode-pa`）。
+   （`https://daily-cloudcode-pa.googleapis.com`，失败会自动降级到 `cloudcode-pa`，与官方客户端
+   daily → prod 的调用顺序一致）。
 2. 账号操作菜单 → **去授权** → 用订阅那个 Google 账号登录并同意。
 3. 浏览器会跳到 `http://localhost:8086/?state=...&code=...`，页面打不开是正常的：
    复制地址栏整条链接，粘回后台弹窗 → 完成授权。

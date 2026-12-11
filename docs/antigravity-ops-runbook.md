@@ -17,7 +17,7 @@
 | 检查项 | 命令 / 位置 | 通过标准 |
 | --- | --- | --- |
 | 代码版本 | `git -C ~/projects/simple-llm-gateway log --oneline -1` | 包含 `feat(providers): 新增 Antigravity` |
-| 出网能力 | `curl -sS -o /dev/null -w '%{http_code}\n' -m 8 https://cloudcode-pa.googleapis.com/` | 非 `000`（有响应即可，401/404 都算通） |
+| 出网能力 | `curl -sS -o /dev/null -w '%{http_code}\n' -m 8 https://daily-cloudcode-pa.googleapis.com/` 与 `https://cloudcode-pa.googleapis.com/` | 两个都非 `000`（有响应即可，401/404 都算通） |
 | OAuth 客户端凭据 | `.env` 里有 `GEMINI_OAUTH_CLIENT_ID`、`GEMINI_OAUTH_CLIENT_SECRET` | 两项非空 |
 | 前端是否已更新 | 浏览器打开账号页，授权弹窗应显示 `localhost:8086` 提示 | 旧文案说明前端没重新构建 |
 | 依赖是否变化 | 本功能未新增 Python 依赖 | 不需要重新 `pip install` |
@@ -98,8 +98,8 @@ grep -i "antigravity" /tmp/opencode/gateway-backend.log | tail -20   # 启动期
 
 - 名称：`Gemini-Pro`（自定义，建议带账号归属，如 `gemini-pro-main`）
 - 供应商：**Antigravity（Google AI Pro）**
-- Base URL：保持默认 `https://cloudcode-pa.googleapis.com`
-  （失败时会自动降级到 `daily-cloudcode-pa`，不要手改）
+- Base URL：保持默认 `https://daily-cloudcode-pa.googleapis.com`
+  （成功优先；失败时会自动降级到 `cloudcode-pa`，与官方客户端 daily → prod 顺序一致，不要手改）
 
 保存后记下账号 ID（例如 `#7`）。
 
@@ -212,6 +212,9 @@ curl -sS "$APP_BASE_URL/v1/chat/completions" \
 ```bash
 # 看最近错误
 grep -iE "antigravity|cloudcode|oauth" /tmp/opencode/gateway-backend.log | tail -50
+
+# 失败请求的具体上游报文：后台「记录审计」→ 打开失败记录 → 「上游错误详情」
+# （包含实际命中的端点、上游 HTTP / google.rpc 状态码、请求 ID、额度恢复时间、端点重试记录）
 
 # 单账号重新探测（后台点按钮等价）
 # 或直接跑自检脚本

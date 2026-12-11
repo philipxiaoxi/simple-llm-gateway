@@ -80,9 +80,31 @@ def init_db() -> None:
     _migrate_generation_capabilities(engine)
     _ensure_info_items_source_nullable(engine)
     _ensure_request_logs_have_no_parent_fks(engine)
+    _migrate_antigravity_default_base_url(engine)
     _ensure_knowledge_fts(engine)
     _ensure_security_tables(engine)
     _seed_admin_roles(engine)
+
+
+def _migrate_antigravity_default_base_url(engine: Engine) -> None:
+    """Antigravity 默认端点改为 daily 优先后，老账号里写死的旧默认值一并换掉。
+
+    只改「恰好等于旧默认 prod 端点」的行；用户手填的其他地址（比如自建代理）保持不动。
+    幂等：重复执行时没有匹配行，不会产生额外写入。
+    """
+    old_default = "https://cloudcode-pa.googleapis.com"
+    new_default = "https://daily-cloudcode-pa.googleapis.com"
+    with engine.begin() as connection:
+        columns = {row[1] for row in connection.execute(text("PRAGMA table_info(upstream_accounts)"))}
+        if "base_url" not in columns:
+            return
+        connection.execute(
+            text(
+                "UPDATE upstream_accounts SET base_url = :new_default "
+                "WHERE provider = 'antigravity' AND base_url = :old_default"
+            ),
+            {"new_default": new_default, "old_default": old_default},
+        )
 
 
 def _ensure_security_tables(engine: Engine) -> None:

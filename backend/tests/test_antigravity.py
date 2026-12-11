@@ -610,3 +610,27 @@ def test_tool_arguments_string_is_passed_through() -> None:
     result = parse_response(payload, "gemini-3-pro")
     arguments = result["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"]
     assert arguments == '{"city":"北京"}'
+
+
+def test_candidate_bases_defaults_to_daily_first(monkeypatch) -> None:
+    """默认端点跟随官方客户端调用链：daily 优先，prod 兜底。"""
+    from app.config import reset_settings
+    from app.services import gemini_oauth
+
+    monkeypatch.delenv("ANTIGRAVITY_BASE_URL", raising=False)
+    monkeypatch.delenv("ANTIGRAVITY_FALLBACK_BASE_URLS", raising=False)
+    reset_settings()
+    try:
+        bases = gemini_oauth.candidate_bases(SimpleNamespace(base_url=""))
+        assert bases == [
+            "https://daily-cloudcode-pa.googleapis.com",
+            "https://cloudcode-pa.googleapis.com",
+        ]
+        # 自定义主端点仍保留默认降级链
+        custom = gemini_oauth.candidate_bases(SimpleNamespace(base_url="https://proxy.example.com"))
+        assert custom == [
+            "https://proxy.example.com",
+            "https://cloudcode-pa.googleapis.com",
+        ]
+    finally:
+        reset_settings()

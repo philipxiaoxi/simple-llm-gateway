@@ -94,9 +94,10 @@ class Settings(BaseSettings):
         "https://www.googleapis.com/auth/cloud-platform "
         "https://www.googleapis.com/auth/userinfo.email"
     )
-    antigravity_base_url: str = "https://cloudcode-pa.googleapis.com"
-    # 官方调用链是 daily → prod，日常用 prod，失败时按这个列表降级
-    antigravity_fallback_base_urls: str = "https://daily-cloudcode-pa.googleapis.com"
+    # 官方客户端调用链是 daily → prod：默认先打 daily，失败再降级到 prod。
+    # 顺序与官方保持一致，prod 只作为兜底，避免日常流量直接压到正式端点。
+    antigravity_base_url: str = "https://daily-cloudcode-pa.googleapis.com"
+    antigravity_fallback_base_urls: str = "https://cloudcode-pa.googleapis.com"
     # 实测的产品 UA，改版本号或登录方式时要同步
     antigravity_user_agent: str = (
         "antigravity/cli/1.5.18 (aidev_client; os_type=linux; arch=amd64; cl=1030252320; auth_method=consumer)"
