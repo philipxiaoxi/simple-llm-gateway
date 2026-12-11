@@ -397,3 +397,44 @@ def test_live_message_dedup_without_rolling(client: TestClient, auth_headers: di
     assert [(item["role"], item["content"]) for item in exported.json()["messages"]] == [
         (message["role"], message["content"]) for message in inbound
     ]
+
+
+def test_failed_upstream_records_structured_error_detail(client: TestClient, auth_headers: dict[str, str]) -> None:
+    """失败请求要把上游端点、状态码、原始报文写进 error_detail，详情接口可读。"""
+    import httpx
+
+    account = client.post(
+        "/api/admin/accounts",
+        headers=auth_headers,
+        json={"name": "DS", "provider": "deepseek", "api_key": "sk-up"},
+    ).json()
+    key = client.post(
+        "/api/admin/keys", headers=auth_headers, json={"name": "k", "account_id": account["id"]}
+    ).json()["key"]
+    endpoint = "https://api.deepseek.com/v1/chat/completions"
+    request = httpx.Request("POST", endpoint)
+    response = httpx.Response(
+        429,
+        headers={"x-request-id": "req-429"},
+        json={"error": {"message": "rate limited", "type": "rate_limit_error"}},
+        request=request,
+    )
+    failure = httpx.HTTPStatusError("429 Too Many Requests", request=request, response=response)
+    headers = {"Authorization": f"Bearer {key}"}
+    body = {"model": "deepseek-chat", "messages": [{"role": "user", "content": "hello"}]}
+
+    with patch("app.services.proxy.call_chat", new=AsyncMock(side_effect=failure)):
+        result = client.post("/v1/chat/completions", headers=headers, json=body)
+    assert result.status_code == 429
+
+    log_id = client.get("/api/admin/logs", headers=auth_headers).json()["items"][0]["id"]
+    detail = client.get(f"/api/admin/logs/{log_id}", headers=auth_headers).json()
+    assert detail["status"] == "error"
+    assert detail["error_message"]
+    assert detail["error_detail"]["endpoint"] == endpoint
+    assert detail["error_detail"]["upstream_status"] == 429
+    assert detail["error_detail"]["response_headers"]["x-request-id"] == "req-429"
+    assert "rate limited" in detail["error_detail"]["response_body"]
+    # 列表接口不返回大字段（字段存在但为空）
+    listed = client.get("/api/admin/logs", headers=auth_headers).json()["items"][0]
+    assert listed["error_detail"] is None

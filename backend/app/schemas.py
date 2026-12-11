@@ -548,6 +548,8 @@ class LogOut(BaseModel):
     status: str
     http_status: int
     error_message: str | None
+    # 上游错误详情（JSON）：端点、上游状态码、原始报文等，仅失败记录有值
+    error_detail: dict[str, Any] | None = None
     prompt_tokens: int | None
     completion_tokens: int | None
     total_tokens: int | None

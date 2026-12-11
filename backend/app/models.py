@@ -304,6 +304,9 @@ class RequestLog(Base):
     status: Mapped[str] = mapped_column(String(16), nullable=False)
     http_status: Mapped[int] = mapped_column(Integer, nullable=False)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # 上游错误详情（JSON）：端点、上游 HTTP / google.rpc 状态码、原始报文、请求 ID、
+    # 额度恢复时间、重试过的地址等，用于在「记录审计」里定位问题。历史行为 NULL。
+    error_detail: Mapped[str | None] = mapped_column(Text, nullable=True)
     prompt_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     completion_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     total_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)

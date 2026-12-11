@@ -315,6 +315,8 @@ def _ensure_columns(engine: Engine) -> None:
             # 历史数据由 scripts/backfill_turn_count.py 分批回填；回填前统计按 turn_count=1 处理
             "last_latency_ms": "ALTER TABLE request_logs ADD COLUMN last_latency_ms INTEGER",
             "turn_count": "ALTER TABLE request_logs ADD COLUMN turn_count INTEGER",
+            # 上游错误详情（JSON）：端点上、rpc 状态码、原始报文等，供「记录审计」排查
+            "error_detail": "ALTER TABLE request_logs ADD COLUMN error_detail TEXT",
         }.items():
             if column not in log_columns:
                 connection.execute(text(statement))
@@ -1146,6 +1148,7 @@ def _ensure_request_logs_have_no_parent_fks(engine: Engine) -> None:
                 status VARCHAR(16) NOT NULL,
                 http_status INTEGER NOT NULL,
                 error_message TEXT,
+                error_detail TEXT,
                 prompt_tokens INTEGER,
                 completion_tokens INTEGER,
                 total_tokens INTEGER,
@@ -1164,7 +1167,7 @@ def _ensure_request_logs_have_no_parent_fks(engine: Engine) -> None:
             """
             INSERT INTO request_logs_new (
                 id, account_id, account_name, account_source, api_key_id, api_key_name, protocol, model, stream, status,
-                http_status, error_message, prompt_tokens, completion_tokens, total_tokens,
+                http_status, error_message, error_detail, prompt_tokens, completion_tokens, total_tokens,
                 latency_ms, request_body, response_body, session_key, reasoning_json, request_headers,
                 created_at, updated_at
             )
@@ -1181,6 +1184,7 @@ def _ensure_request_logs_have_no_parent_fks(engine: Engine) -> None:
                 request_logs.status,
                 request_logs.http_status,
                 request_logs.error_message,
+                request_logs.error_detail,
                 request_logs.prompt_tokens,
                 request_logs.completion_tokens,
                 request_logs.total_tokens,

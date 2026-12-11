@@ -634,3 +634,36 @@ def test_candidate_bases_defaults_to_daily_first(monkeypatch) -> None:
         ]
     finally:
         reset_settings()
+
+
+def test_error_from_payload_keeps_structured_detail() -> None:
+    """429 要从 google.rpc.Status 里带出端点、rpc 状态、额度和原始报文，供审计排查。"""
+    from app.providers.antigravity import error_from_payload
+
+    body = {
+        "error": {
+            "code": 429,
+            "status": "RESOURCE_EXHAUSTED",
+            "message": "Resource has been exhausted",
+            "details": [
+                {
+                    "reason": "RATE_LIMIT_EXCEEDED",
+                    "metadata": {"quotaResetTimeStamp": "2026-12-11T12:00:00Z"},
+                }
+            ],
+        }
+    }
+    endpoint = "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse"
+    error = error_from_payload(
+        429,
+        json.dumps(body),
+        endpoint=endpoint,
+        response_headers={"x-request-id": "req-1"},
+    )
+    assert error.status_code == 429
+    assert error.detail["endpoint"] == endpoint
+    assert error.detail["rpc_status"] == "RESOURCE_EXHAUSTED"
+    assert error.detail["rpc_code"] == 429
+    assert error.detail["quota_reset"] == "2026-12-11T12:00:00Z"
+    assert error.detail["response_headers"] == {"x-request-id": "req-1"}
+    assert "RESOURCE_EXHAUSTED" in error.detail["response_body"]

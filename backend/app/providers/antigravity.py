@@ -35,37 +35,90 @@ from app.services.model_caps import (
     load_catalog_index,
     serialize_record,
 )
+from app.services.upstream_error import pick_headers
 
 STREAM_READ_TIMEOUT_SECONDS = 300
 CONNECT_TIMEOUT_SECONDS = 10
 
 
 class AntigravityError(Exception):
-    """带 HTTP 状态的供应商错误，便于网关按上游语义归类。"""
+    """带 HTTP 状态和结构化详情的供应商错误，便于网关按上游语义归类与审计。"""
 
-    def __init__(self, message: str, status_code: int | None = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        status_code: int | None = None,
+        detail: dict[str, Any] | None = None,
+    ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.response = None
+        # 交给网关写入 request_logs.error_detail：端点、rpc 状态、原始报文、重试记录
+        self.detail: dict[str, Any] = detail or {}
 
 
-def error_from_payload(status_code: int, text: str) -> AntigravityError:
+def _rpc_error(payload: Any) -> dict[str, Any] | None:
+    body = payload if isinstance(payload, dict) else {}
+    error = body.get("error")
+    if not isinstance(error, dict):
+        inner = body.get("response")
+        error = inner.get("error") if isinstance(inner, dict) else None
+    return error if isinstance(error, dict) else None
+
+
+def _attempt_detail(endpoint: str, status_code: int | None = None, error: str | None = None) -> dict[str, Any]:
+    attempt: dict[str, Any] = {"endpoint": endpoint}
+    if status_code is not None:
+        attempt["status"] = status_code
+    if error:
+        attempt["error"] = error[:300]
+    return attempt
+
+
+def error_from_payload(
+    status_code: int,
+    text: str,
+    *,
+    endpoint: str | None = None,
+    response_headers: dict[str, str] | None = None,
+) -> AntigravityError:
     payload: Any = None
     try:
         payload = json.loads(text)
     except ValueError:
         payload = None
-    if isinstance(payload, dict) and isinstance(payload.get("error"), dict):
+    detail: dict[str, Any] = {"upstream_status": status_code}
+    if endpoint:
+        detail["endpoint"] = endpoint
+    if response_headers:
+        detail["response_headers"] = response_headers
+    rpc = _rpc_error(payload)
+    if rpc is not None:
+        for source, target in (("code", "rpc_code"), ("status", "rpc_status"), ("message", "rpc_message")):
+            value = rpc.get(source)
+            if value is not None and value != "":
+                detail[target] = value
+        details = rpc.get("details")
+        if details:
+            detail["rpc_details"] = json.dumps(details, ensure_ascii=False)[:4000]
         http_status, message, reset_at = gemini_oauth.upstream_error(payload)
+        if reset_at:
+            detail["quota_reset"] = reset_at
+        detail["response_body"] = text[:4000]
         if gemini_oauth.is_tos_violation(payload):
-            return AntigravityError(f"Google 判定该账号违反使用条款，已停止服务：{message}", 403)
+            detail["tos_violation"] = True
+            return AntigravityError(
+                f"Google 判定该账号违反使用条款，已停止服务：{message}", 403, detail=detail
+            )
         if reset_at:
             message = f"{message}（额度恢复时间：{reset_at}）"
-        return AntigravityError(message, http_status)
+        return AntigravityError(message, http_status, detail=detail)
     message = text.strip()[:500] or f"上游返回 {status_code}"
+    if text.strip():
+        detail["response_body"] = text[:4000]
     if status_code == 401:
-        return AntigravityError(f"Google 授权失效，请重新授权：{message}", 401)
-    return AntigravityError(message, status_code)
+        return AntigravityError(f"Google 授权失效，请重新授权：{message}", 401, detail=detail)
+    return AntigravityError(message, status_code, detail=detail)
 
 
 async def access_token(account: UpstreamAccount) -> str:
@@ -125,33 +178,65 @@ class AntigravityProvider(Provider):
 
     async def _post(self, bases: list[str], path: str, body: dict[str, Any], token: str) -> dict[str, Any]:
         last_error: Exception | None = None
+        attempts: list[dict[str, Any]] = []
         for base in bases:
+            url = gemini_oauth.endpoint(base, path)
             try:
                 async with httpx.AsyncClient(timeout=self._timeout(False)) as client:
                     response = await client.post(
-                        gemini_oauth.endpoint(base, path),
+                        url,
                         headers=gemini_oauth.cli_headers(token),
                         json=body,
                     )
             except httpx.HTTPError as error:
                 last_error = error
+                attempts.append(_attempt_detail(url, error=f"{type(error).__name__}: {error}"))
                 continue
             if response.status_code >= 400:
-                error = error_from_payload(response.status_code, response.text)
+                error = error_from_payload(
+                    response.status_code,
+                    response.text,
+                    endpoint=url,
+                    response_headers=pick_headers(response.headers),
+                )
                 # 请求/凭据/额度问题换端点也没用，直接失败；其余换下一个端点
                 if response.status_code in (400, 401, 403, 429):
+                    error.detail["attempts"] = [*attempts, _attempt_detail(url, response.status_code)]
+                    error.detail["endpoints_tried"] = bases[: bases.index(base) + 1]
                     raise error
                 last_error = error
+                attempts.append(_attempt_detail(url, response.status_code, str(error)))
                 continue
             try:
                 payload = response.json()
             except ValueError as error:
-                last_error = AntigravityError(f"上游返回的不是 JSON：{response.text[:300]}", response.status_code)
+                last_error = AntigravityError(
+                    f"上游返回的不是 JSON：{response.text[:300]}",
+                    response.status_code,
+                    detail={
+                        "endpoint": url,
+                        "upstream_status": response.status_code,
+                        "response_body": response.text[:4000],
+                        "attempts": attempts,
+                    },
+                )
                 raise last_error from error
             if not isinstance(payload, dict):
-                raise AntigravityError("上游响应结构无法识别", response.status_code)
+                raise AntigravityError(
+                    "上游响应结构无法识别",
+                    response.status_code,
+                    detail={
+                        "endpoint": url,
+                        "upstream_status": response.status_code,
+                        "response_body": response.text[:4000],
+                    },
+                )
             return payload
-        raise AntigravityError(f"上游不可达：{last_error}", 502)
+        detail: dict[str, Any] = {"attempts": attempts, "endpoints_tried": bases}
+        last_detail = getattr(last_error, "detail", None)
+        if isinstance(last_detail, dict):
+            detail.update({key: value for key, value in last_detail.items() if key not in detail})
+        raise AntigravityError(f"上游不可达：{last_error}", 502, detail=detail)
 
     async def _open_stream(
         self,
@@ -160,11 +245,13 @@ class AntigravityProvider(Provider):
         token: str,
     ) -> tuple[httpx.AsyncClient, httpx.Response]:
         last_error: Exception | None = None
+        attempts: list[dict[str, Any]] = []
         for base in bases:
             client = httpx.AsyncClient(timeout=self._timeout(True))
+            url = gemini_oauth.endpoint(base, "/v1internal:streamGenerateContent?alt=sse")
             request = client.build_request(
                 "POST",
-                gemini_oauth.endpoint(base, "/v1internal:streamGenerateContent?alt=sse"),
+                url,
                 headers={**gemini_oauth.cli_headers(token), "Accept": "text/event-stream"},
                 json=payload,
             )
@@ -173,17 +260,31 @@ class AntigravityProvider(Provider):
             except httpx.HTTPError as error:
                 await client.aclose()
                 last_error = error
+                attempts.append(_attempt_detail(url, error=f"{type(error).__name__}: {error}"))
                 continue
             if response.status_code < 400:
                 return client, response
             text = (await response.aread()).decode("utf-8", "replace")
+            headers = pick_headers(response.headers)
             await response.aclose()
             await client.aclose()
-            error = error_from_payload(response.status_code, text)
+            error = error_from_payload(
+                response.status_code,
+                text,
+                endpoint=url,
+                response_headers=headers,
+            )
+            error.detail["attempts"] = [*attempts, _attempt_detail(url, response.status_code)]
+            error.detail["endpoints_tried"] = bases[: bases.index(base) + 1]
             if response.status_code in (400, 401, 403, 429):
                 raise error
             last_error = error
-        raise AntigravityError(f"上游不可达：{last_error}", 502)
+            attempts.append(_attempt_detail(url, response.status_code, str(error)))
+        detail: dict[str, Any] = {"attempts": attempts, "endpoints_tried": bases}
+        last_detail = getattr(last_error, "detail", None)
+        if isinstance(last_detail, dict):
+            detail.update({key: value for key, value in last_detail.items() if key not in detail})
+        raise AntigravityError(f"上游不可达：{last_error}", 502, detail=detail)
 
     # ---- 请求 ----
 
@@ -220,7 +321,13 @@ class AntigravityProvider(Provider):
                     if not isinstance(event, dict):
                         continue
                     if isinstance(event.get("error"), dict):
-                        raise error_from_payload(400, json.dumps(event, ensure_ascii=False))
+                        error = error_from_payload(
+                            400,
+                            json.dumps(event, ensure_ascii=False),
+                            endpoint=str(response.request.url),
+                        )
+                        error.detail.setdefault("model", payload.get("model"))
+                        raise error
                     block = gemini_oauth.prompt_block_reason(event)
                     if block:
                         raise AntigravityError(f"上游拦截了本次请求：{block}", 400)
@@ -283,9 +390,17 @@ class AntigravityProvider(Provider):
         except ValueError as error:
             # 客户端请求结构问题（如未完成的工具调用）按 400 透传，不记成上游故障
             raise AntigravityError(str(error), 400) from error
-        if stream:
-            return await self._stream(bases, payload, model, token)
-        return await self._once(bases, payload, model, token)
+        try:
+            if stream:
+                return await self._stream(bases, payload, model, token)
+            return await self._once(bases, payload, model, token)
+        except AntigravityError as error:
+            # 补齐排查上下文：用的是哪个模型、哪个项目、账号配了哪些端点
+            error.detail.setdefault("model", model)
+            if project:
+                error.detail.setdefault("project", project)
+            error.detail.setdefault("endpoints_tried", bases)
+            raise
 
     async def post_native(
         self,

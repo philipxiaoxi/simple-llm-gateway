@@ -49,6 +49,8 @@ _LIST_COLUMNS = (
     RequestLog.status,
     RequestLog.http_status,
     RequestLog.error_message,
+    # 错误详情只在详情接口返回，列表照旧不读大字段
+    RequestLog.error_detail,
     RequestLog.prompt_tokens,
     RequestLog.completion_tokens,
     RequestLog.total_tokens,
@@ -316,6 +318,7 @@ def get_log(
     ).model_copy(update={
         "request_body": parse_json(payload.get("request_body")),
         "response_body": parse_json(payload.get("response_body")),
+        "error_detail": parse_json(item.error_detail) if item.error_detail else None,
     })
 
 

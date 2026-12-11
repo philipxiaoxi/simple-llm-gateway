@@ -73,10 +73,29 @@ from app.services.reasoning import (
     reasoning_map_from_openai_payload,
     tool_call_ids_from_message,
 )
+from app.services.upstream_error import (
+    describe_response_error,
+    describe_upstream_error,
+    dump_error_detail,
+)
+
+# 列表页错误摘要的长度上限；完整现场放在 error_detail
+MAX_ERROR_MESSAGE_CHARS = 1000
 
 
 def elapsed_ms(started: float) -> int:
     return int((time.perf_counter() - started) * 1000)
+
+
+def _clip_error_text(text: str | None) -> str | None:
+    if not text:
+        return None
+    text = text.strip()
+    if not text:
+        return None
+    if len(text) <= MAX_ERROR_MESSAGE_CHARS:
+        return text
+    return f"{text[:MAX_ERROR_MESSAGE_CHARS]}…（共 {len(text)} 字符，详情见下方错误详情）"
 
 
 def billed_total(prompt: int | None, completion: int | None, total: int | None) -> int | None:
@@ -124,6 +143,7 @@ def _finalize_request_log(
     model_resolution: ModelResolution | None = None,
     ip_location: str | None = None,
     peer: str | None = None,
+    error_detail: dict[str, Any] | None = None,
 ) -> None:
     session = get_session_factory()()
     try:
@@ -136,7 +156,9 @@ def _finalize_request_log(
             stream=stream,
             status=status,
             http_status=http_status,
-            error_message="Upstream request failed" if error_text else None,
+            # 列表页展示的可读摘要；结构化现场放在 error_detail，供详情页排查
+            error_message=_clip_error_text(error_text),
+            error_detail=error_detail,
             usage=usage,
             latency_ms=elapsed_ms(started),
             request_body=request_body,
@@ -182,6 +204,7 @@ async def _finalize_request_log_async(
     reasoning_map: dict[str, str] | None = None,
     model_resolution: ModelResolution | None = None,
     peer: str | None = None,
+    error_detail: dict[str, Any] | None = None,
 ) -> None:
     # Starlette cancels the streaming scope when the peer disconnects.
     with CancelScope(shield=True):
@@ -197,6 +220,7 @@ async def _finalize_request_log_async(
             status=status,
             http_status=http_status,
             error_text=error_text,
+            error_detail=error_detail,
             usage=usage,
             started=started,
             request_body=request_body,
@@ -338,8 +362,10 @@ def save_log(
     model_resolution: ModelResolution | None = None,
     ip_location: str | None = None,
     peer: str | None = None,
+    error_detail: dict[str, Any] | None = None,
 ) -> RequestLog:
     prompt, completion, total = usage
+    error_detail_json = dump_error_detail(error_detail)
     now = utcnow()
     session_key = extract_session_key(request_body if isinstance(request_body, dict) else None, request_headers)
     meta = client_meta(request_headers, peer=peer)
@@ -361,6 +387,7 @@ def save_log(
         existing.status = status
         existing.http_status = http_status
         existing.error_message = error_message
+        existing.error_detail = error_detail_json
         existing.prompt_tokens, existing.completion_tokens, existing.total_tokens = accumulate_usage(
             (existing.prompt_tokens, existing.completion_tokens, existing.total_tokens),
             (prompt, completion, total),
@@ -391,6 +418,7 @@ def save_log(
         status=status,
         http_status=http_status,
         error_message=error_message,
+        error_detail=error_detail_json,
         prompt_tokens=prompt,
         completion_tokens=completion,
         total_tokens=billed_total(prompt, completion, total),
@@ -677,6 +705,7 @@ async def _stream_response(
         translator = AnthropicStreamTranslator(message_id, model)
         usage = (None, None, None)
         error_text: str | None = None
+        error_detail: dict[str, Any] | None = None
         status = "success"
         http_status = 200
         response_body: Any = None
@@ -740,6 +769,7 @@ async def _stream_response(
             terminal_events.clear()
             status = "error"
             http_status, error_text = classify_upstream_error(error)
+            error_detail = describe_upstream_error(error)
             if protocol == "anthropic_messages":
                 yield sse_event(
                     "error",
@@ -775,6 +805,7 @@ async def _stream_response(
                 status=status,
                 http_status=http_status,
                 error_text=error_text,
+                error_detail=error_detail,
                 usage=usage,
                 started=started,
                 request_body=body,
@@ -877,6 +908,7 @@ async def _fail(
         status="error",
         http_status=status_code,
         error_text=message,
+        error_detail=describe_upstream_error(error),
         usage=(None, None, None),
         started=started,
         request_body=body,
@@ -946,6 +978,7 @@ async def handle_anthropic_passthrough(
         status="success" if ok else "error",
         http_status=status_code,
         error_text=None if ok else _anthropic_error_message(payload),
+        error_detail=None if ok else describe_response_error(status_code, payload),
         usage=usage,
         started=started,
         request_body=body,
@@ -999,6 +1032,7 @@ def _stream_anthropic_passthrough(
         status = "success"
         http_status = 200
         error_text: str | None = None
+        error_detail: dict[str, Any] | None = None
         response_body: Any = None
         usage: tuple[int | None, int | None, int | None] = (None, None, None)
         try:
@@ -1018,6 +1052,7 @@ def _stream_anthropic_passthrough(
                                 "error": {"type": "api_error", "message": raw.decode("utf-8", errors="replace")[:300]},
                             }
                         error_text = _anthropic_error_message(payload)
+                        error_detail = describe_response_error(response.status_code, payload, endpoint=url)
                         response_body = payload
                         yield sse_event("error", payload if payload.get("type") == "error" else {"type": "error", "error": payload})
                     else:
@@ -1063,6 +1098,7 @@ def _stream_anthropic_passthrough(
             status = "error"
             http_status = 504 if "timeout" in str(error).lower() else 502
             error_text = str(error)
+            error_detail = describe_upstream_error(error)
             yield sse_event(
                 "error",
                 {"type": "error", "error": {"type": "api_error", "message": error_text}},
@@ -1077,6 +1113,7 @@ def _stream_anthropic_passthrough(
                 status=status,
                 http_status=http_status,
                 error_text=error_text,
+                error_detail=error_detail,
                 usage=usage,
                 started=started,
                 request_body=body,
