@@ -4,6 +4,7 @@ import { ArrowLeft, RefreshCw } from 'lucide-react'
 import { Link, useParams } from 'react-router-dom'
 import { LogContent } from '../components/LogContent'
 import { LogConversation } from '../components/LogConversation'
+import { LogErrorDetail } from '../components/LogErrorDetail'
 import { LogTrajectory } from '../components/LogTrajectory'
 import { LogTurnDialog } from '../components/LogTurnDialog'
 import { MetaItem } from '../components/LogsShared'
@@ -219,6 +220,10 @@ export function LogDetailPage() {
 
       {data.error_message ? (
         <Card className="break-words text-sm text-danger [overflow-wrap:anywhere]">{data.error_message}</Card>
+      ) : null}
+
+      {data.error_detail && Object.keys(data.error_detail).length > 0 ? (
+        <LogErrorDetail detail={data.error_detail} />
       ) : null}
 
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-line bg-panel/60 px-4 py-3 text-sm">

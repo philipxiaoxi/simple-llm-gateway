@@ -392,6 +392,8 @@ export type LogItem = {
   status: string
   http_status: number
   error_message: string | null
+  // 上游错误详情（仅详情接口返回）：端点、上游状态码、rpc 状态、原始报文、重试记录等
+  error_detail?: Record<string, unknown> | null
   prompt_tokens: number | null
   completion_tokens: number | null
   total_tokens: number | null
