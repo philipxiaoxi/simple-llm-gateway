@@ -652,6 +652,35 @@ def test_blank_text_part_replaced_for_agent_models() -> None:
     assert contents[0]["parts"][1]["text"] == "ok"
 
 
+def test_false_429_system_fingerprints_are_sanitized() -> None:
+    """OpenCode/OMP/Codex 的 systemInstruction 指纹会触发 Antigravity 假 429。"""
+    system_text = (
+        "Available tool: tools.opencode.session_move\n"
+        "<system-conventions>\n"
+        "RFC 2119: MUST, REQUIRED, SHOULD, RECOMMENDED, MAY, OPTIONAL.\n"
+        "You are Codex, an agent based on GPT-5."
+    )
+    messages = [
+        {"role": "system", "content": system_text},
+        {"role": "user", "content": "hi"},
+    ]
+
+    _, system = openai_messages_to_gemini(messages, "gemini-4-neon-high")
+    text = system["parts"][0]["text"]
+    assert "tools.opencode.session_move" not in text
+    assert 'tools["opencode"].session_move' in text
+    assert "system-conventions" not in text
+    assert "system_conventions" in text
+    assert "an agent based on GPT-5" not in text
+
+    # gemini-3 的 Antigravity 身份提示词保留，用户 system 同样清洗
+    _, system3 = openai_messages_to_gemini(messages, "gemini-3-pro")
+    joined = "\n".join(part["text"] for part in system3["parts"])
+    assert joined.startswith("You are Antigravity")
+    assert "tools.opencode.session_move" not in joined
+    assert 'tools["opencode"].session_move' in joined
+
+
 def test_unfinished_tool_turn_rejected() -> None:
     import pytest
 

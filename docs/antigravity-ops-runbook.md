@@ -201,6 +201,7 @@ curl -sS "$APP_BASE_URL/v1/chat/completions" \
 | 授权后探测 401 / 提示重新授权 | refresh token 失效 | 重新走授权 |
 | 探测 `project=-` 且很快返回 | 账号无开通资格（地区/年龄/Workspace） | 看上游返回的 `ineligibleTiers` 原因码，换账号 |
 | 请求 429「额度已用尽」 | 5h / 周额度耗尽 | 等重置时间；不要循环重试 |
+| 请求 429 但没有 `details` / `Retry-After`，换 low 也一样 | 系统提示词命中 Antigravity 假 429 指纹（如 `tools.opencode.session_move`、`<system-conventions>`） | 协议层已做等价替换；仍出现时抓 `systemInstruction` 做二分 |
 | 403 + `TOS_VIOLATION` | Google 判定违规 | **立刻停用账号**，评估封号影响，不要换 IP 重试 |
 | 模型列表为空 | 未开通项目 / 无 entitlement | 先探测成功再拉取；看脚本打印的原始响应 |
 | 非流式请求返回空 | 该模型只支持流式 | 网关已自动改流式合并；仍为空跑自检脚本复现 |

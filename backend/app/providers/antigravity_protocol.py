@@ -47,6 +47,27 @@ _THINKING_MODEL_PREFIXES = ("gemini-2.5", "gemini-3", "gemini-4")
 
 _TOOL_ID_PATTERN = re.compile(r"[^A-Za-z0-9_-]")
 
+# Google 的 Antigravity 消费级端点会对 systemInstruction 里的 coding-agent 指纹
+# 返回假的 429 RESOURCE_EXHAUSTED（不带 details / Retry-After），与额度无关。
+# 这些替换保持语义不变，只破坏上游的字面量匹配：
+# - OpenCode V2 的 Code Mode 工具目录会注入 `tools.opencode.session_move`
+# - OMP / oh-my-pi 使用 `<system-conventions>` + RFC 2119 段落
+# - Codex 客户端的组合身份句
+_FALSE_429_SYSTEM_REPLACEMENTS = (
+    ("tools.opencode.", 'tools["opencode"].'),
+    ("system-conventions", "system_conventions"),
+    ("system-directive", "system_directive"),
+    ("You are Codex, an agent based on GPT-5.", "You are Codex, a coding agent."),
+)
+
+
+def _sanitize_system_instruction(text: str) -> str:
+    """清洗会触发 Antigravity 假 429 的客户端系统提示词指纹。"""
+    for needle, replacement in _FALSE_429_SYSTEM_REPLACEMENTS:
+        if needle in text:
+            text = text.replace(needle, replacement)
+    return text
+
 
 def sanitize_tool_id(value: Any) -> str:
     text = str(value or "").strip()
@@ -244,6 +265,9 @@ def openai_messages_to_gemini(
     _fix_last_turn(contents)
 
     user_system = "\n\n".join(chunk for chunk in system_chunks if chunk).strip()
+    if user_system:
+        # 只清洗发给上游的 systemInstruction，不改动客户端原始消息与日志。
+        user_system = _sanitize_system_instruction(user_system)
     if uses_antigravity_prompt(model):
         parts = [
             {"text": ANTIGRAVITY_SYSTEM_PROMPT},

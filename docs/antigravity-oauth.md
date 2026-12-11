@@ -72,6 +72,11 @@
   `gemini-3/4` 用 `thinkingLevel`，`gemini-2.5` 退回 `thinkingBudget:-1`。
   档位只由模型 ID 决定（如 `gemini-4-neon-high` → `high`），客户端 `reasoning_effort`
   不覆盖；未带档位的 ID 不下发 `thinkingLevel`，走上游默认档位。
+- **假 429**：Antigravity 消费级端点会对 `systemInstruction` 里的 coding-agent 指纹
+  返回裸 `429 RESOURCE_EXHAUSTED`（没有 `details` / `Retry-After`），和额度无关。
+  常见触发：`tools.opencode.session_move`、`<system-conventions>` + RFC 2119 段、
+  `You are Codex, an agent based on GPT-5.`。网关在 `_sanitize_system_instruction()`
+  里做语义等价替换（如 `tools["opencode"].`），不要按额度问题排查。
 - **maxOutputTokens**：只有 `claude-*` 模型接受，Gemini 侧传了会被上游忽略或报错。
 - **非流式**：`claude-*`、`gemini-3-pro*`、`*flash-image*` 在 Antigravity 上只能走
   `streamGenerateContent`，非流式请求由网关内部消费 SSE 后合并。
