@@ -44,7 +44,6 @@ IGNORE_MARKER_TEMPLATE = "Please ignore following [ignore]{prompt}[/ignore]"
 CONTINUE_PROMPT = "Continue exactly where the previous message left off. Do not repeat any earlier text."
 
 _THINKING_MODEL_PREFIXES = ("gemini-2.5", "gemini-3", "gemini-4")
-_THINKING_LEVELS = {"minimal", "low", "medium", "high", "xhigh"}
 
 _TOOL_ID_PATTERN = re.compile(r"[^A-Za-z0-9_-]")
 
@@ -396,7 +395,7 @@ def build_generation_config(extra: dict[str, Any], model: str) -> dict[str, Any]
         config.setdefault("imageConfig", {})["imageSize"] = "4K"
         config["thinkingConfig"] = {"includeThoughts": False}
         return config
-    thinking = _thinking_config(extra.get("reasoning_effort"), model)
+    thinking = _thinking_config(model)
     if thinking:
         config["thinkingConfig"] = thinking
     return config or None
@@ -412,7 +411,13 @@ def requires_stream_for_non_stream(model: str) -> bool:
     return "claude" in name or "gemini-3-pro" in name or "image" in name
 
 
-def _thinking_config(effort: Any, model: str) -> dict[str, Any] | None:
+def _thinking_config(model: str) -> dict[str, Any] | None:
+    """Gemini 思考档位只由模型 id 决定，不接受客户端 reasoning_effort 覆盖。
+
+    gemini-3/4 的档位模型（如 gemini-4-neon-high / gemini-4-neon-low）是独立模型，
+    档位必须跟随 id；没带档位后缀的 id 不主动下发 thinkingLevel，交给上游默认值，
+    避免同一个模型因为客户端参数不同而实际跑在不同档位上。
+    """
     model_name = (model or "").lower()
     if "image" in model_name:
         return None
@@ -421,14 +426,8 @@ def _thinking_config(effort: Any, model: str) -> dict[str, Any] | None:
     # 上游只有 includeThoughts=true 才会回传 thought parts
     config: dict[str, Any] = {"includeThoughts": True}
     suffix = re.search(r"-(minimal|low|medium|high|xhigh)$", model_name)
-    level = None
-    if isinstance(effort, str) and effort.lower() in _THINKING_LEVELS:
-        level = effort.lower()
-    elif suffix:
-        # 模型 id 自带档位时沿用，和官方客户端行为一致
-        level = suffix.group(1)
-    if level and (model_name.startswith("gemini-3") or model_name.startswith("gemini-4")):
-        config["thinkingLevel"] = level
+    if suffix and (model_name.startswith("gemini-3") or model_name.startswith("gemini-4")):
+        config["thinkingLevel"] = suffix.group(1)
     elif model_name.startswith("gemini-2.5"):
         # 2.5 代只认 budget，-1 表示动态
         config["thinkingBudget"] = -1

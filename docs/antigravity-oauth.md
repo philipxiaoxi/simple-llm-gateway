@@ -70,6 +70,8 @@
   所以**不需要在本地缓存真实签名**，进程重启后工具轮也能继续。
 - **思考**：`thinkingConfig.includeThoughts=true` 才会回传 thought parts；
   `gemini-3/4` 用 `thinkingLevel`，`gemini-2.5` 退回 `thinkingBudget:-1`。
+  档位只由模型 ID 决定（如 `gemini-4-neon-high` → `high`），客户端 `reasoning_effort`
+  不覆盖；未带档位的 ID 不下发 `thinkingLevel`，走上游默认档位。
 - **maxOutputTokens**：只有 `claude-*` 模型接受，Gemini 侧传了会被上游忽略或报错。
 - **非流式**：`claude-*`、`gemini-3-pro*`、`*flash-image*` 在 Antigravity 上只能走
   `streamGenerateContent`，非流式请求由网关内部消费 SSE 后合并。

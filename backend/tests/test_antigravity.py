@@ -115,10 +115,27 @@ def test_generation_config_mapping() -> None:
     assert config["temperature"] == 0.3
     assert config["stopSequences"] == ["\n\n", "END"]
     assert config["responseMimeType"] == "application/json"
-    assert config["thinkingConfig"] == {"includeThoughts": True, "thinkingLevel": "high"}
+    # Google AI 的思考档位不接受客户端 reasoning_effort 覆盖
+    assert config["thinkingConfig"] == {"includeThoughts": True}
 
     claude_config = build_generation_config({"max_tokens": 1024}, "claude-sonnet-4-5")
     assert claude_config["maxOutputTokens"] == 1024
+
+
+def test_tiered_model_id_locks_thinking_level() -> None:
+    """档位模型以 id 为准，客户端 reasoning_effort 不能覆盖。"""
+    high = build_generation_config({"reasoning_effort": "low"}, "gemini-4-neon-high")
+    assert high["thinkingConfig"] == {"includeThoughts": True, "thinkingLevel": "high"}
+
+    low = build_generation_config({"reasoning_effort": "high"}, "gemini-4-neon-low")
+    assert low["thinkingConfig"] == {"includeThoughts": True, "thinkingLevel": "low"}
+
+    gemini3_high = build_generation_config({"reasoning_effort": "low"}, "gemini-3-pro-high")
+    assert gemini3_high["thinkingConfig"] == {"includeThoughts": True, "thinkingLevel": "high"}
+
+    # 未带档位后缀的模型也不接受客户端覆盖，交给上游默认档位
+    plain = build_generation_config({"reasoning_effort": "low"}, "gemini-4-neon")
+    assert plain["thinkingConfig"] == {"includeThoughts": True}
 
 
 def test_envelope_fields_and_session_id() -> None:
@@ -553,6 +570,59 @@ def test_provider_streams_through_translation() -> None:
     assert text == "你好"
     assert chunks[-1]["choices"][0]["finish_reason"] == "stop"
     assert chunks[-1]["usage"]["total_tokens"] == 3
+
+
+def test_429_does_not_retry_or_switch_endpoint() -> None:
+    """429 直接交给调用方处理，不能自动换端点重试，避免把额度问题放大。"""
+    import pytest
+
+    from app.providers.antigravity import AntigravityError, AntigravityProvider
+
+    calls: list[str] = []
+
+    class FakeResponse:
+        status_code = 429
+        headers = {"x-request-id": "req-429"}
+
+        async def aread(self):
+            return json.dumps(
+                {
+                    "error": {
+                        "code": 429,
+                        "status": "RESOURCE_EXHAUSTED",
+                        "message": "Resource has been exhausted",
+                    }
+                }
+            ).encode()
+
+        async def aclose(self):
+            return None
+
+    class FakeClient:
+        def build_request(self, method, url, **kwargs):
+            calls.append(url)
+            return object()
+
+        async def send(self, request, stream=True):
+            return FakeResponse()
+
+        async def aclose(self):
+            return None
+
+    provider = AntigravityProvider()
+    bases = ["https://daily.example", "https://prod.example"]
+
+    async def run():
+        with (
+            patch("app.providers.antigravity.httpx.AsyncClient", return_value=FakeClient()),
+            pytest.raises(AntigravityError) as caught,
+        ):
+            await provider._open_stream(bases, {"model": "gemini-4-neon-high"}, "token")
+        return caught.value
+
+    error = asyncio.run(run())
+    assert error.status_code == 429
+    assert calls == ["https://daily.example/v1internal:streamGenerateContent?alt=sse"]
 
 
 def test_provider_opts_into_chat_bridge_for_responses() -> None:
