@@ -412,6 +412,29 @@ def test_quota_windows_label_groups_in_chinese() -> None:
     ]
 
 
+def test_quota_windows_shorten_english_product_names() -> None:
+    """上游分组名是 "Claude and GPT models" 这类长英文时，收敛成短产品名。"""
+    from app.services.gemini_oauth import parse_quota_windows
+
+    payload = {
+        "groups": [
+            {
+                "displayName": "Gemini Models",
+                "buckets": [{"window": "5h", "remainingFraction": 0.5}],
+            },
+            {
+                "displayName": "Claude and GPT models",
+                "buckets": [{"window": "5h", "remainingFraction": 0.8}],
+            },
+        ]
+    }
+    windows = parse_quota_windows(payload)
+    assert [window["label"] for window in windows] == [
+        "5 小时额度 · Claude / GPT",
+        "5 小时额度 · Gemini",
+    ]
+
+
 def test_quota_windows_split_groups_without_bucket_ids() -> None:
     """没有 bucketId 时也要靠分组名拆开，不能被相同的英文 bucket 名合并。"""
     from app.services.gemini_oauth import parse_quota_windows

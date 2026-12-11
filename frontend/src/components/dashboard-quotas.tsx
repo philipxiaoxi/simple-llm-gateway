@@ -11,11 +11,12 @@ import { cn, errorMessage, formatTime } from '../lib/utils'
 import { Badge, Button, Card, Sheet } from './ui'
 
 /** 所有额度卡共用的最小高度：内容可以不同，卡片尺寸保持一致，网格才能对齐。 */
-const CARD_HEIGHT = 'md:min-h-[15rem]'
+const CARD_HEIGHT = 'md:min-h-[12rem]'
+/** 卡片网格：3 个套餐刚好一行，套餐变多时按 1 → 2 → 3 列自然扩展。 */
+const CARD_GRID = 'grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3'
 
 const TONE_TEXT = { ok: 'text-signal', warn: 'text-warn', danger: 'text-danger' } as const
 const TONE_BAR = { ok: 'bg-signal', warn: 'bg-warn', danger: 'bg-danger' } as const
-const TONE_STROKE = { ok: 'stroke-signal', warn: 'stroke-warn', danger: 'stroke-danger' } as const
 
 function toneClass(percent: number) {
   return TONE_TEXT[quotaTone(percent)]
@@ -25,62 +26,52 @@ function toneBar(percent: number) {
   return TONE_BAR[quotaTone(percent)]
 }
 
-function toneStroke(percent: number) {
-  return TONE_STROKE[quotaTone(percent)]
-}
-
 function updatedLabel(value: string | null | undefined) {
   if (!value) return '尚未刷新'
   const formatted = formatTime(value)
   return formatted.length >= 16 ? formatted.slice(5, 16) : formatted
 }
 
-function Ring({ percent }: { percent: number }) {
-  const radius = 26
-  const circumference = 2 * Math.PI * radius
+/**
+ * 单个计费窗口：标签、已用百分比、进度条、已用金额与重置倒计时。
+ * 用横向进度条而不是环形仪表——窗口数量随套餐变化，条形可以自然堆叠，不挑数量。
+ */
+function QuotaWindowRow({ window: quota }: { window: QuotaWindow }) {
   return (
-    <div className="relative h-24 w-24 shrink-0">
-      <svg viewBox="0 0 64 64" className="h-full w-full -rotate-90" aria-hidden="true">
-        <circle cx="32" cy="32" r={radius} fill="none" strokeWidth="5" className="stroke-line" />
-        <circle
-          cx="32"
-          cy="32"
-          r={radius}
-          fill="none"
-          strokeWidth="5"
-          strokeLinecap="round"
-          strokeDasharray={circumference}
-          strokeDashoffset={circumference * (1 - percent / 100)}
-          className={cn('stroke-current transition-[stroke-dashoffset] duration-700 ease-out', toneStroke(percent))}
-        />
-      </svg>
-      <div className="absolute inset-0 flex flex-col items-center justify-center">
-        <span className="font-mono text-2xl leading-none tabular-nums">
-          {percentLabel(percent)}
-          <span className="text-[10px] text-mist-soft">%</span>
+    <div className="min-w-0">
+      <div className="flex items-baseline justify-between gap-2 text-xs">
+        <span className="truncate text-mist-strong" title={quota.label}>
+          {quota.label}
         </span>
-        <span className="mt-1 text-[10px] text-mist-soft">已用</span>
+        <span className={cn('shrink-0 font-mono tabular-nums', toneClass(quota.percent))}>
+          {percentLabel(quota.percent)}%
+          <span className="ml-1 font-sans text-[10px] text-mist-soft">已用</span>
+        </span>
       </div>
-    </div>
-  )
-}
-
-function WindowMeta({ window: quota }: { window: QuotaWindow }) {
-  return (
-    <div className="min-w-0 flex-1 text-left sm:text-center">
-      <div className="truncate text-xs text-mist-strong">{quota.label}</div>
-      {quota.limit != null && quota.used != null ? (
-        <div className="mt-1 font-mono text-xs tabular-nums text-paper">
-          ${quota.used.toFixed(2)}
-          <span className="text-mist-soft"> / ${quota.limit.toFixed(2)}</span>
+      <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-ink">
+        <div
+          className={cn('h-full rounded-full transition-[width] duration-700 ease-out', toneBar(quota.percent))}
+          style={{ width: `${quota.percent}%` }}
+        />
+      </div>
+      <div className="mt-1 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 text-[11px] text-mist-soft">
+        {quota.limit != null && quota.used != null ? (
+          <span className="font-mono tabular-nums">
+            ${quota.used.toFixed(2)}
+            <span className="opacity-70"> / ${quota.limit.toFixed(2)}</span>
+          </span>
+        ) : (
+          <span />
+        )}
+        {quota.resetAt ? (
+          <span title={`重置时间：${formatTime(quota.resetAt)}`}>{resetCountdown(quota.resetAt)}</span>
+        ) : null}
+      </div>
+      {quota.note ? (
+        <div className="mt-0.5 truncate text-[11px] text-mist-soft" title={quota.note}>
+          {quota.note}
         </div>
       ) : null}
-      {quota.resetAt ? (
-        <div className="mt-0.5 truncate text-[11px] text-mist-soft" title={`重置时间：${formatTime(quota.resetAt)}`}>
-          {resetCountdown(quota.resetAt)}
-        </div>
-      ) : null}
-      {quota.note ? <div className="mt-0.5 truncate text-[11px] text-mist-soft">{quota.note}</div> : null}
     </div>
   )
 }
@@ -155,8 +146,26 @@ function QuotaCardShell({
   )
 }
 
-/** 多窗口（OpenCode Go、Grok、智谱）：环形仪表并排。 */
-function RingQuotaCard(props: {
+function tightestWindow(windows: QuotaWindow[]) {
+  return windows.reduce<QuotaWindow | null>(
+    (current, item) => (current === null || item.percent > current.percent ? item : current),
+    null,
+  )
+}
+
+/**
+ * 统一的额度卡：不再按服务商拆成「环形 / 余额 / 进度条」三种版式。
+ * 有计费窗口就渲染紧凑进度条（1–2 列自适应，窗口多也不会撑爆卡片），
+ * 只有余额就渲染大字余额；底部统一放补充说明，保证多张卡片对齐。
+ */
+function QuotaCard({
+  account,
+  windows,
+  notes,
+  busy,
+  canRefresh,
+  onRefresh,
+}: {
   account: DashboardQuotaAccount
   windows: QuotaWindow[]
   notes: QuotaNote[]
@@ -164,11 +173,12 @@ function RingQuotaCard(props: {
   canRefresh: boolean
   onRefresh: (account: DashboardQuotaAccount) => void
 }) {
-  const { account, windows, notes, busy, canRefresh, onRefresh } = props
-  const tightest = windows.reduce<QuotaWindow | null>(
-    (current, item) => (current === null || item.percent > current.percent ? item : current),
-    null,
-  )
+  const tightest = tightestWindow(windows)
+  const primary = notes[0]
+  // 货币代码（CNY / USD）补「余额」，其它文本型额度直接用原标签
+  const caption = primary && /^[A-Z]{3}$/.test(primary.label) ? `${primary.label} 余额` : primary?.label
+  const balanceNotes = windows.length ? notes : notes.slice(1)
+
   return (
     <QuotaCardShell
       account={account}
@@ -183,99 +193,29 @@ function RingQuotaCard(props: {
         ) : null
       }
     >
-      <div className="grid flex-1 grid-cols-1 content-center gap-4 sm:grid-cols-3 sm:gap-2">
-        {windows.map((item) => (
-          <div key={item.label} className="flex items-center gap-3 sm:flex-col sm:gap-2">
-            <Ring percent={item.percent} />
-            <WindowMeta window={item} />
-          </div>
-        ))}
-      </div>
-      {notes.length ? (
+      {windows.length ? (
+        <div className={cn('grid flex-1 content-center gap-x-5 gap-y-3', windows.length > 1 && 'sm:grid-cols-2')}>
+          {windows.map((item) => (
+            <QuotaWindowRow key={item.label} window={item} />
+          ))}
+        </div>
+      ) : (
+        <div className="flex flex-1 flex-col justify-center">
+          <div className="text-[11px] text-mist-soft">{caption}</div>
+          <div className="mt-1 font-mono text-3xl tabular-nums text-signal">{primary?.value}</div>
+        </div>
+      )}
+
+      {balanceNotes.length ? (
         <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 border-t border-line/60 pt-2.5 text-[11px] text-mist-soft">
-          {notes.map((note) => (
-            <span key={note.label}>
+          {balanceNotes.map((note) => (
+            <span key={note.label} className="min-w-0 truncate" title={`${note.label} ${note.value}`}>
               {note.label}
               {note.value ? <span className="ml-1 text-mist-strong">{note.value}</span> : null}
             </span>
           ))}
         </div>
       ) : null}
-    </QuotaCardShell>
-  )
-}
-
-/** 余额型（DeepSeek）：大字余额 + 构成说明。 */
-function BalanceQuotaCard({
-  account,
-  notes,
-  busy,
-  canRefresh,
-  onRefresh,
-}: {
-  account: DashboardQuotaAccount
-  notes: QuotaNote[]
-  busy: boolean
-  canRefresh: boolean
-  onRefresh: (account: DashboardQuotaAccount) => void
-}) {
-  const primary = notes[0]
-  // 货币代码（CNY / USD）补「余额」，其它文本型额度直接用原标签
-  const caption = /^[A-Z]{3}$/.test(primary.label) ? `${primary.label} 余额` : primary.label
-  return (
-    <QuotaCardShell account={account} busy={busy} canRefresh={canRefresh} onRefresh={onRefresh}>
-      <div className="flex flex-1 flex-col justify-center">
-        <div className="text-[11px] text-mist-soft">{caption}</div>
-        <div className="mt-1 font-mono text-3xl tabular-nums text-signal">{primary.value}</div>
-      </div>
-      {notes.length > 1 ? (
-        <div className="mt-3 space-y-1 border-t border-line/60 pt-2.5 text-[11px] text-mist-soft">
-          {notes.slice(1).map((note) => (
-            <div key={note.label} className="truncate" title={note.value}>
-              {note.label} {note.value}
-            </div>
-          ))}
-        </div>
-      ) : null}
-    </QuotaCardShell>
-  )
-}
-
-/** 单窗口限额（Grok 等）：紧凑进度条。 */
-function BarQuotaCard({
-  account,
-  windows,
-  busy,
-  canRefresh,
-  onRefresh,
-}: {
-  account: DashboardQuotaAccount
-  windows: QuotaWindow[]
-  busy: boolean
-  canRefresh: boolean
-  onRefresh: (account: DashboardQuotaAccount) => void
-}) {
-  return (
-    <QuotaCardShell account={account} busy={busy} canRefresh={canRefresh} onRefresh={onRefresh}>
-      <div className="flex flex-1 flex-col justify-center gap-4">
-        {windows.map((item) => (
-          <div key={item.label} className="space-y-1.5">
-            <div className="flex items-baseline justify-between gap-2 text-xs">
-              <span className="truncate text-mist-strong">{item.label}</span>
-              <span className={cn('font-mono tabular-nums', toneClass(item.percent))}>
-                {percentLabel(item.percent)}%
-              </span>
-            </div>
-            <div className="h-1.5 overflow-hidden rounded-full bg-ink">
-              <div
-                className={cn('h-full rounded-full transition-[width] duration-700 ease-out', toneBar(item.percent))}
-                style={{ width: `${item.percent}%` }}
-              />
-            </div>
-            <WindowMeta window={item} />
-          </div>
-        ))}
-      </div>
     </QuotaCardShell>
   )
 }
@@ -304,14 +244,14 @@ function QuotaSkeleton() {
   return (
     <Card className={cn('flex flex-col', CARD_HEIGHT)} aria-hidden="true">
       <div className="h-4 w-40 animate-pulse rounded bg-elevate" />
-      <div className="mt-5 grid flex-1 grid-cols-1 content-center gap-4 sm:grid-cols-3">
-        {[0, 1, 2].map((index) => (
-          <div key={index} className="flex items-center gap-3 sm:flex-col">
-            <div className="h-24 w-24 shrink-0 animate-pulse rounded-full bg-elevate" />
-            <div className="space-y-2">
-              <div className="h-3 w-16 animate-pulse rounded bg-elevate" />
-              <div className="h-3 w-20 animate-pulse rounded bg-elevate" />
+      <div className="mt-5 flex flex-1 flex-col justify-center gap-4">
+        {[0, 1].map((index) => (
+          <div key={index} className="space-y-2">
+            <div className="flex items-center justify-between">
+              <div className="h-3 w-24 animate-pulse rounded bg-elevate" />
+              <div className="h-3 w-10 animate-pulse rounded bg-elevate" />
             </div>
+            <div className="h-1.5 w-full animate-pulse rounded-full bg-elevate" />
           </div>
         ))}
       </div>
@@ -503,11 +443,13 @@ export function DashboardQuotas({
       </div>
 
       {loading ? (
-        <div className="grid gap-3 md:grid-cols-2">
-          <QuotaSkeleton />
+        <div className={CARD_GRID}>
+          {[0, 1, 2].map((index) => (
+            <QuotaSkeleton key={index} />
+          ))}
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+        <div className={CARD_GRID}>
           {visible.map((account) => {
             const parsed = parseQuotaItems(account.items)
             if (!parsed.windows.length && !parsed.notes.length) {
@@ -521,35 +463,11 @@ export function DashboardQuotas({
                 />
               )
             }
-            if (parsed.windows.length >= 2) {
-              return (
-                <RingQuotaCard
-                  key={account.id}
-                  account={account}
-                  windows={parsed.windows}
-                  notes={parsed.notes}
-                  busy={busyId === account.id}
-                  canRefresh={canRefresh}
-                  onRefresh={refresh}
-                />
-              )
-            }
-            if (parsed.windows.length === 1) {
-              return (
-                <BarQuotaCard
-                  key={account.id}
-                  account={account}
-                  windows={parsed.windows}
-                  busy={busyId === account.id}
-                  canRefresh={canRefresh}
-                  onRefresh={refresh}
-                />
-              )
-            }
             return (
-              <BalanceQuotaCard
+              <QuotaCard
                 key={account.id}
                 account={account}
+                windows={parsed.windows}
                 notes={parsed.notes}
                 busy={busyId === account.id}
                 canRefresh={canRefresh}

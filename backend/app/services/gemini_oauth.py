@@ -653,11 +653,29 @@ def _collect_bucket(windows: dict[str, dict[str, Any]], bucket: Any, group: Any)
     }
 
 
+_PRODUCT_LABELS = (("gemini", "Gemini"), ("claude", "Claude"), ("openai", "OpenAI"), ("gpt", "GPT"))
+
+
+def _product_label(name: str) -> str:
+    """把上游的英文分组名收敛成短产品名，例如 Claude and GPT models → Claude / GPT。"""
+    lowered = name.lower()
+    labels: list[str] = []
+    for token, label in _PRODUCT_LABELS:
+        if token in lowered and label not in labels:
+            labels.append(label)
+    return " / ".join(labels)
+
+
 def _quota_group_suffix(item: dict[str, Any]) -> str:
     """重复窗口的区分后缀：优先分组/产品名，其次从 bucketId 里认产品线。"""
     for raw in (item.get("group"), item.get("bucket")):
         name = str(raw or "").strip()
-        if name and not _looks_generic_quota_name(name):
+        if not name:
+            continue
+        product = _product_label(name)
+        if product:
+            return product
+        if not _looks_generic_quota_name(name):
             return name
     bucket_id = str(item.get("bucket_id") or "")
     lowered = bucket_id.lower()
