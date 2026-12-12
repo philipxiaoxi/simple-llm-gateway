@@ -28,7 +28,14 @@
 - **Skills 仓库**: 上传符合 `SKILL.md` 规范的目录 / zip / tar，按分类浏览、编辑元数据并下载
 - **MCP 广场**: 独立 MCP Key、能力白名单、知识库（文本分块 + 向量/全文检索），REST `/v1/capabilities` 与 MCP `/mcp` 双协议
 - **Pexafy 图片搜索**: 在 MCP 广场配置 Pexafy API Key，并为 MCP Key 授权 `pexafy`。支持语义搜索、以图搜图、图片详情、相似图片与筛选条件。`pexafy_download_photo` 由网关转存素材并返回 15 分钟签名下载链接，供 PPT 等客户端直接下载；请设置客户端可访问的 `APP_BASE_URL`。
-- **抖音下载**: 解析抖音分享文案/直链，转存视频与图集并返回稳定下载地址；解析器默认 yt-dlp，依赖可在管理页安装/更新/卸载
+- **图表生成**: MCP `diagram` 能力，提交 Archify 类型化 JSON 渲染为自包含交互式 HTML，发布为可回滚、可令牌保护的图表站点（渲染子进程需 Node.js）
+- **参考图库**: 人像 / 姿势 / 服装 / 手绘参考图目录，元数据与图片由后端缓存，浏览器只访问本站代理
+- **资讯上报**: Agent 经 MCP / REST 上送资讯，入库即精选公开；管理端可回溯上报历史
+- **模型测速**: 后台一键测速，按分组对比模型；速度排行榜只统计最近 30 天，支持导出 CSV 历史
+- **安全中心**: 登录审计、异常请求标记（认证失败风暴、限速触发等）、前端埋点、网关限速与 `security.txt`
+- **多管理员与角色**: 管理员账号与角色权限码分离，可按资源精细授权；登录审计全量留痕
+- **AI 管理助手**: 管理端内置对话助手，可检索平台管理 API 并代为执行日常操作
+- **抖音下载**: 解析抖音分享文案/直链，转存视频与图集并返回稳定下载地址；解析统一走 TikHub 托管 API，本地不装解析依赖
 - **资讯收集**: 把 Telegram 等公开渠道的内容采集进本地库，以小红书式瀑布流浏览；纯文字内容用 CSS 生成封面，图文/视频/文字三类统一展示
 - **手机语音输入**: 手机按住说话 → 阿里云实时识别边说边出字 → AI 纠错原地替换 → 自动填进电脑输入框，全链路日志可查
 
@@ -133,6 +140,15 @@ base_url = https://你的站/v1
 - 手工补录的模型和手改过的能力（窗口、思考、模态）在下次刷新时都会保留。
 - 手工添加的模型可在能力弹窗里删除；上游模型用启用开关隐藏，刷新时会按上游状态更新。
 
+## 模型测速
+
+管理后台「测速」页对流式回复计时，比较各账号 / 模型的出字速度：
+
+- **分组管理**：把常用的「账号 + 模型」组合保存为分组，一键重测整组。
+- **速度排行榜**：只统计最近 30 天的测速结果，避免过旧数据长期占据排名。
+- **历史与导出**：测速记录保留历史，可导出 CSV。
+- 单次测速超过 60 秒按超时记失败，避免长尾请求拖住页面。
+
 ## MCP 广场与知识库
 
 内置的 DeepSeek 语音识别（`deepseek_asr`）、语音合成（`deepseek_tts`）和 OCR（`deepseek_ocr`）复用 DeepSeek 网页工具的上游账号绑定，但分别在 MCP Key 中授权。ASR/OCR 通过标准 Base64 传入完整文件，平台上限 8 MiB；TTS 支持整段合成，返回 WAV 或 PCM 的 Base64，不代理 WebSocket 流式合成。详见对应 Key 的接入说明。
@@ -166,6 +182,11 @@ curl -s https://你的站/v1/capabilities/knowledge/search \
 #        docparse_convert, docparse_job, docparse_result
 #        site_deploy, site_list, site_status, site_rollback, site_delete, site_access
 #        douyin_parse, douyin_job, douyin_result, douyin_list
+#        diagram_schema, diagram_create, diagram_list, diagram_status,
+#        diagram_get_source, diagram_update, diagram_rollback,
+#        diagram_access, diagram_access_info, diagram_delete
+#        pexafy_search, pexafy_similar, pexafy_photo, pexafy_download_photo, ...
+#        info_report, info_report_batch, info_report_config
 ```
 
 文档转换在 MCP 广场「文档转 Markdown」页上传预览。MCP Key 勾选 `docparse` 后，可走 REST `POST /v1/capabilities/docparse/jobs`（multipart 字段 `file`）或 MCP 工具 `docparse_convert`。Docker 部署随镜像安装 `markitdown`，文件落在数据卷 `/data/docparse`。旧版 `.doc/.xls/.ppt` 需要镜像外另行提供 LibreOffice。
@@ -175,6 +196,10 @@ curl -s https://你的站/v1/capabilities/knowledge/search \
 抖音下载在 MCP 广场「抖音视频下载」页使用：粘贴分享文案或直链（如 `https://v.douyin.com/xxxx/`），系统解析作品并把视频/图集转存到数据卷，生成 `/v1/douyin/media/{media_id}` 稳定下载地址（带签名令牌，可直接分享）。解析统一走 TikHub 托管解析 API（同页「TikHub 解析 API」区填 Base URL 与 API Key，Key 加密存储；也可用环境变量 `DOUYIN_TIKHUB_BASE_URL` / `DOUYIN_TIKHUB_API_KEY` 兜底）。抖音对服务端请求有 WAF/签名拦截，平台侧反爬由 TikHub 处理，本地不再安装任何解析依赖。MCP Key 勾选 `douyin` 后可用工具 `douyin_parse`、`douyin_job`、`douyin_result`、`douyin_list`，REST 前缀为 `/v1/douyin`。文件落在数据卷 `/data/douyin`，配置项见 `.env` 的 `DOUYIN_*`。仅限个人合规留存，请自行确认作品使用授权。
 
 图片 / 视频生成支持多家供应商，在「图片生成 / 视频生成」页的生成配置里逐家填 Base URL 与 API Key（加密存储），并可设置默认模型与「自定义模型」。已内置 **Grsai（gsai）** 与 **RightAPI（rightapi）**：gsai 支持图片 + 视频，RightAPI 走 `/draw` 异步绘图接口、只有图片。目录里模型按供应商分组，同名模型（如两家都有的 `nano-banana-2`）用 `provider:model` 区分，互不覆盖。要接入新的供应商只需在 `backend/app/generation/providers/` 下新增一个文件（`registry` 自动发现，前端表单由模型目录驱动，无需改前端），完整约定与适配器模板见 [docs/generation-providers.md](docs/generation-providers.md)。
+
+图表生成在 MCP 广场「图表生成」页使用：MCP Key 勾选 `diagram` 后，先调 `diagram_schema` 读取 Archify source 格式与示例，再调 `diagram_create` 提交类型化 JSON 源，渲染为自包含交互式 HTML 并发布为图表站点（与站点部署共用版本/回滚/访问令牌机制）。编辑图表 = 用相同 slug 再次 `diagram_create` 追加新版本，可用 `diagram_rollback` 回滚。渲染由内置 Archify Node CLI 以子进程完成，运行环境需安装 Node.js，参数见 `.env` 的 `DIAGRAM_*`。REST 前缀为 `/v1/diagrams`。
+
+参考图库在 MCP 广场「参考图库」页使用：内置人像（`portraits`）、姿势（`poses`）、服装（`costumes`）、手绘（`handdraws`）四类目录，元数据与图片由后端缓存（来源可在 `.env` 的 `REFERENCES_SOURCE_BASE` 覆盖，支持 CDN 前缀加速），浏览器只访问本站代理地址。可上传自有参考资产并打标签，参数见 `.env` 的 `REFERENCES_*`。
 
 托管会改写 HTML/CSS 里以 `/` 开头的根绝对资源路径（如 Vite 默认产物的 `/assets/index-*.js`），并在 `<head>` 注入 `<base>`，因此 `base: '/'` 的构建产物无需改动即可预览；`base: './'` 同样兼容。平台 Service Worker 的导航兜底已排除 `/sites/`，已安装 PWA 的浏览器不会把预览地址劫持成管理端外壳。
 
@@ -212,6 +237,10 @@ curl -s https://你的站/v1/capabilities/knowledge/search \
 7. 媒体地址用签名令牌（`/api/admin/info/media/{id}?token=...`，默认 12 小时有效），浏览器 `<img>` / `<video>` 无需额外请求头；文件落在数据卷 `/data/info`，配置项见 `.env` 的 `INFO_*`。
 
 > 只支持**公开频道**（需要 username），私密频道取不到。视频封面用的是 Telegram 返回的缩略图（约 320px），会比图片条目略糊。仅限个人合规留存，请自行确认内容使用授权。
+
+### 资讯上报
+
+除了从 Telegram 采集，Agent 也可以主动上送内容：MCP Key 勾选 `info` 能力后，经 MCP 工具或 REST 前缀 `/v1/info/report` 上报，**入库即精选公开**。总开关 `INFO_REPORT_ENABLED`（关闭后所有上报返回 503）；正文 / 标题长度、单文件与批量条数、每 Key 限速等参数见 `.env` 的 `INFO_REPORT_*`。管理端「资讯上报」页可回溯所有上送记录。
 
 ## 手机语音输入 → 电脑输入框
 
@@ -332,6 +361,29 @@ npm start
 
 网关代理只会访问 `config.json` 中声明的 `targetBaseUrl`。在管理后台创建账号时，将上游地址填为 `http://127.0.0.1:8000/r/<route-id>/v1`；Docker 部署则填 `http://gateway:8000/r/<route-id>/v1`。账号的上游 Key 仍只保存在 Gateway。
 
+## 安全中心
+
+管理后台「安全中心」集中管理登录审计与请求安全：
+
+- **登录审计**：记录每次登录的成功 / 失败、来源 IP 与归属地（归属地模板见 `.env` 的 `IP_GEO_URL`，留空只记 IP）；连续失败按来源 IP 锁定（默认 5 次 / 15 分钟窗口 / 锁 15 分钟），回环地址与 `SECURITY_LOGIN_WHITELIST` 内的 IP 豁免。
+- **异常请求标记**：按「类型 + IP + 路径 + 状态码」指纹节流去重（默认 30 秒窗口），认证失败风暴等事件自动打标，事件默认保留 90 天。
+- **网关限速**：`/mcp` 与 `/v1` 等网关路径按 API Key / MCP Key 限 RPM 与并发（默认 400 RPM / 200 并发），可在后台按 Key 覆盖；无有效 Key 的请求按来源 IP 再限一道，拖慢 Key 枚举。
+- **前端埋点**：管理端行为埋点走独立通道，按来源限速；总开关 `SECURITY_AUDIT_ENABLED` / `SECURITY_BEACON_ENABLED` 可整体关闭。
+- **security.txt**：配置 `SECURITY_CONTACT` 后对外提供 `/.well-known/security.txt`。
+
+全部参数见 `.env.example` 的「安全中心」一段（`SECURITY_*`）。
+
+## 管理员与角色
+
+支持多个管理员账号与角色权限码分离：
+
+- 「用户」页创建管理员、分配角色、设置各自登录后的默认页；密码有最小长度要求，并拒绝常见弱口令。
+- 「角色」页按权限目录（资源 × 操作）精细授权，支持通配；内置超级管理员角色不可改。
+
+## AI 管理助手
+
+管理端内置站内 AI 助手（「助手」页）：先用一个上游账号 + 模型配置助手身份，之后即可直接对话。助手能检索并调用平台的管理 API，也能以当前登录账号的权限搜索、查看参数并调用 MCP 广场能力（`mcp_search` / `mcp_describe` / `mcp_call`），无需单独创建 MCP Key。会话历史可推断快捷建议；SSE 流式返回，带工具编排与错误提示。
+
 ## 项目结构
 
 ```
@@ -355,6 +407,23 @@ llm-gateway/
 ├── Dockerfile
 └── docker-compose.yml.example
 ```
+
+## 文档索引
+
+深入设计文档都在 [`docs/`](docs/)：
+
+| 文档 | 内容 |
+|------|------|
+| [tech-stack-guide.md](docs/tech-stack-guide.md) | 技术栈现状、引入判定条件与体积预算 |
+| [generation-providers.md](docs/generation-providers.md) | 图片 / 视频生成供应商适配约定与模板 |
+| [external-mcp/quickstart.md](docs/external-mcp/quickstart.md) | 外部服务主动注册为 MCP 能力 |
+| [external-mcp-services.md](docs/external-mcp-services.md) | 外部 MCP 服务注册规范 |
+| [antigravity-oauth.md](docs/antigravity-oauth.md) | Antigravity（Google AI Pro）OAuth 凭据取法 |
+| [antigravity-ops-runbook.md](docs/antigravity-ops-runbook.md) | Antigravity 运维手册 |
+| [dashboard-charts.md](docs/dashboard-charts.md) | 概览图表设计与落库刷新 |
+| [perf/README.md](docs/perf/README.md) | 性能基线与压测数据 |
+| [github-push-runbook.md](docs/github-push-runbook.md) | 推送本仓库的操作手册 |
+| [voice-input/](docs/voice-input/) | 语音输入全链路方案（协议参考、桌面客户端等） |
 
 ## 技术栈
 
