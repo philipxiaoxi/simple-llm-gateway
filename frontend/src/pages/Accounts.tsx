@@ -47,6 +47,21 @@ const HEADER_SPOOF_LABELS: Record<HeaderSpoof, string> = {
   codex: '伪装 Codex CLI',
 }
 
+type CustomQuotaMode = 'new_api'
+
+const CUSTOM_QUOTA_MODE_OPTIONS: readonly { value: CustomQuotaMode; label: string }[] = [
+  { value: 'new_api', label: 'New API / One API（系统访问令牌）' },
+]
+
+const CUSTOM_QUOTA_MODE_LABELS: Record<string, string> = {
+  new_api: 'New API 额度',
+}
+
+function accountSupportsQuota(account: Account, providers: Provider[]): boolean {
+  if (typeof account.supports_quota === 'boolean') return account.supports_quota
+  return providers.find((item) => item.id === account.provider)?.supports_quota !== false
+}
+
 function defaultHeaderSpoof(providerId: string): HeaderSpoof {
   if (providerId === 'grok') return 'grok'
   if (providerId === 'opencode_go') return 'opencode'
@@ -83,11 +98,21 @@ function AccountEditor({
   const [headerSpoof, setHeaderSpoof] = useState<HeaderSpoof>(
     account?.header_spoof ?? defaultHeaderSpoof(account?.provider ?? 'deepseek'),
   )
+  const initialQuotaEnabled = Boolean(account?.quota_mode && account.quota_mode !== 'none')
+  const [quotaEnabled, setQuotaEnabled] = useState(initialQuotaEnabled)
+  const [quotaMode, setQuotaMode] = useState<CustomQuotaMode>(
+    account?.quota_mode === 'new_api' ? 'new_api' : 'new_api',
+  )
+  const [quotaToken, setQuotaToken] = useState('')
+  const [clearQuotaToken, setClearQuotaToken] = useState(false)
+  const [quotaUserId, setQuotaUserId] = useState(account?.quota_user_id ?? '')
+  const [quotaBaseUrl, setQuotaBaseUrl] = useState(account?.quota_base_url ?? '')
   const [error, setError] = useState('')
   const [pending, setPending] = useState(false)
   const [confirmSwitch, setConfirmSwitch] = useState(false)
 
   const preset = useMemo(() => providers.find((item) => item.id === provider), [providers, provider])
+  const supportsCustomQuota = Boolean(preset?.supports_custom_quota)
   const authType = preset?.auth_type ?? (editing ? account.auth_type : undefined)
   // 编辑时只有用户主动切换供应商才覆盖 Base URL / 请求头伪装，避免打开弹窗即被重置
   const autoFillPreset = !editing || providerTouched
@@ -121,9 +146,25 @@ function AccountEditor({
     const trimmedName = name.trim()
     const trimmedUrl = baseUrl.trim()
     const trimmedWebsiteUrl = websiteUrl.trim()
+    const trimmedQuotaToken = quotaToken.trim()
+    const trimmedQuotaUserId = quotaUserId.trim()
+    const trimmedQuotaBaseUrl = quotaBaseUrl.trim()
     setPending(true)
     setError('')
     try {
+      const customQuotaPayload = supportsCustomQuota
+        ? {
+            quota_mode: quotaEnabled ? quotaMode : 'none',
+            ...(quotaEnabled
+              ? {
+                  ...(trimmedQuotaToken ? { quota_token: trimmedQuotaToken } : {}),
+                  ...(editing && clearQuotaToken && !trimmedQuotaToken ? { clear_quota_token: true } : {}),
+                  quota_user_id: editing ? trimmedQuotaUserId : trimmedQuotaUserId || undefined,
+                  quota_base_url: editing ? trimmedQuotaBaseUrl : trimmedQuotaBaseUrl || undefined,
+                }
+              : {}),
+          }
+        : {}
       if (editing) {
         await api.updateAccount(account.id, {
           name: trimmedName,
@@ -134,6 +175,7 @@ function AccountEditor({
           risk_level: riskLevel,
           model_prefix: modelPrefix.trim() || undefined,
           header_spoof: headerSpoof,
+          ...customQuotaPayload,
         })
         onSaved('账号已更新')
       } else {
@@ -146,6 +188,7 @@ function AccountEditor({
           risk_level: riskLevel,
           model_prefix: modelPrefix.trim() || undefined,
           header_spoof: headerSpoof,
+          ...customQuotaPayload,
         })
         onSaved('账号已创建')
       }
@@ -282,6 +325,93 @@ function AccountEditor({
             {editing ? 'OAuth 授权请在卡片上点「去授权」。' : '创建后点「去授权」完成 Grok OAuth。'}
           </div>
         )}
+        {supportsCustomQuota ? (
+          <div className="space-y-3 rounded-lg border border-line/80 bg-ink/30 p-3.5 sm:col-span-2">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-sm font-medium text-paper">额度查询</div>
+                <div className="mt-0.5 text-xs text-mist">
+                  开启后可在账号页与概览刷新并展示上游余额（如 New API / 4Router）。
+                </div>
+              </div>
+              <Switch
+                checked={quotaEnabled}
+                onCheckedChange={(checked) => {
+                  setQuotaEnabled(checked)
+                }}
+              />
+            </div>
+            {quotaEnabled ? (
+              <div className="grid gap-3 pt-1 sm:grid-cols-2">
+                <div className="sm:col-span-2">
+                  <Field label="额度协议">
+                    <Select
+                      value={quotaMode}
+                      onChange={(event) => setQuotaMode(event.target.value as CustomQuotaMode)}
+                    >
+                      {CUSTOM_QUOTA_MODE_OPTIONS.map((option) => (
+                        <option key={option.value} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </Select>
+                  </Field>
+                </div>
+                <div className="sm:col-span-2">
+                  <Field label="系统访问令牌">
+                    <Input
+                      type="password"
+                      autoComplete="off"
+                      className="font-mono"
+                      value={quotaToken}
+                      onChange={(event) => {
+                        setQuotaToken(event.target.value)
+                        if (event.target.value.trim()) setClearQuotaToken(false)
+                      }}
+                      placeholder={
+                        editing && account?.has_quota_token && !clearQuotaToken
+                          ? '已配置，不改请留空'
+                          : '从上游「个人设置 → 系统访问令牌」复制'
+                      }
+                    />
+                  </Field>
+                  <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-xs text-mist">
+                    <span>仅用于调用 /api/user/self 读取余额，独立加密保存，不参与模型对话转发。</span>
+                    {editing && account?.has_quota_token ? (
+                      <button
+                        type="button"
+                        className="shrink-0 text-xs text-signal hover:underline"
+                        onClick={() => {
+                          setClearQuotaToken((current) => !current)
+                          setQuotaToken('')
+                        }}
+                      >
+                        {clearQuotaToken ? '撤销清除令牌' : '清除已保存令牌'}
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+                <Field label="用户 ID（可选）">
+                  <Input
+                    className="font-mono"
+                    value={quotaUserId}
+                    onChange={(event) => setQuotaUserId(event.target.value)}
+                    placeholder="部分站点需 New-Api-User"
+                  />
+                </Field>
+                <Field label="额度站点地址（可选）">
+                  <Input
+                    className="font-mono"
+                    type="url"
+                    value={quotaBaseUrl}
+                    onChange={(event) => setQuotaBaseUrl(event.target.value)}
+                    placeholder="留空则取 Base URL 根地址"
+                  />
+                </Field>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
         <div className="sm:col-span-2">
           <Field label="模型前缀">
             <Input
@@ -1118,7 +1248,7 @@ function estimateAccountCardHeight(account: Account, providers: Provider[]): num
   // 粗略估算，仅用于瀑布流分配到最短列；偏差只会让列底轻微不齐。
   let height = 160
   if (account.website_url) height += 24
-  if (providers.find((item) => item.id === account.provider)?.supports_quota !== false) {
+  if (accountSupportsQuota(account, providers)) {
     height += 69
     for (const item of account.quota?.items ?? []) {
       height += item.type === 'progress' ? 44 : 20
@@ -1308,7 +1438,7 @@ export function AccountsPage() {
       ...(canProbe && !account.quota_only
         ? [{ key: 'probe', label: '探测', icon: Activity, onSelect: () => void runProbe(account.id) }]
         : []),
-      ...(canQuota && providers.find((item) => item.id === account.provider)?.supports_quota !== false
+      ...(canQuota && accountSupportsQuota(account, providers)
         ? [{ key: 'quota', label: '刷新额度', icon: Coins, onSelect: () => void runQuota(account.id) }]
         : []),
       ...(includeModels && canModels && !account.quota_only
@@ -1346,7 +1476,7 @@ export function AccountsPage() {
           providers={providers}
           supportsQuota={
             selectedAccount
-              ? providers.find((item) => item.id === selectedAccount.provider)?.supports_quota !== false
+              ? accountSupportsQuota(selectedAccount, providers)
               : false
           }
           loading={!accounts.length}
@@ -1529,11 +1659,17 @@ export function AccountsPage() {
               {account.header_spoof && account.header_spoof !== 'none' ? (
                 <Badge tone="info">{HEADER_SPOOF_LABELS[account.header_spoof] || '已伪装'}</Badge>
               ) : null}
+              {account.quota_mode && account.quota_mode !== 'none' ? (
+                <Badge tone={account.has_quota_token ? 'info' : 'warn'}>
+                  {CUSTOM_QUOTA_MODE_LABELS[account.quota_mode] || account.quota_mode}
+                  {account.has_quota_token ? '' : ' · 缺令牌'}
+                </Badge>
+              ) : null}
               {account.last_probe_ok === true ? <Badge tone="ok">探测正常</Badge> : null}
               {account.last_probe_ok === false ? <Badge tone="bad">探测失败</Badge> : null}
             </div>
             <AccountActionRow actions={accountActions(account, false)} disabled={busyId === account.id} />
-            {providers.find((item) => item.id === account.provider)?.supports_quota !== false ? (
+            {accountSupportsQuota(account, providers) ? (
               <div className="border-t border-line pt-3">
                 <div className="mb-2 text-xs uppercase tracking-[0.16em] text-mist">
                   额度{account.quota_updated_at ? ` · ${formatTime(account.quota_updated_at)}` : ''}
@@ -1901,6 +2037,26 @@ function AccountDetailPage({
                     <div className="text-xs text-mist">{RISK_LEVELS[account.risk_level]?.hint}</div>
                   </InfoField>
                   <InfoField label="凭证">{account.has_credential ? '已配置' : '缺少凭证'}</InfoField>
+                  {providers.find((item) => item.id === account.provider)?.supports_custom_quota ||
+                  (account.quota_mode && account.quota_mode !== 'none') ? (
+                    <InfoField label="额度查询">
+                      {account.quota_mode && account.quota_mode !== 'none'
+                        ? `${CUSTOM_QUOTA_MODE_LABELS[account.quota_mode] || account.quota_mode} · ${
+                            account.has_quota_token ? '已配置令牌' : '缺令牌'
+                          }`
+                        : '关闭'}
+                    </InfoField>
+                  ) : null}
+                  {account.quota_mode && account.quota_mode !== 'none' && account.quota_user_id ? (
+                    <InfoField label="额度用户 ID">
+                      <span className="font-mono text-xs">{account.quota_user_id}</span>
+                    </InfoField>
+                  ) : null}
+                  {account.quota_mode && account.quota_mode !== 'none' && account.quota_base_url ? (
+                    <InfoField label="额度站点" span>
+                      <span className="break-all font-mono text-xs">{account.quota_base_url}</span>
+                    </InfoField>
+                  ) : null}
                   <InfoField label="请求头伪装">
                     {account.header_spoof && account.header_spoof !== 'none'
                       ? HEADER_SPOOF_LABELS[account.header_spoof] || account.header_spoof

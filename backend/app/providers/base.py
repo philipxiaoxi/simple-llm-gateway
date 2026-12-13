@@ -10,7 +10,12 @@ import litellm
 from app.clock import utcnow
 from app.config import get_settings
 from app.models import UpstreamAccount
-from app.services.credentials import CredentialError, get_upstream_credential, require_upstream_credential
+from app.services.credentials import (
+    CredentialError,
+    get_quota_credential,
+    get_upstream_credential,
+    require_upstream_credential,
+)
 from app.services.header_spoof import spoof_headers
 from app.services.model_caps import (
     dump_model_records,
@@ -104,6 +109,26 @@ class Provider:
 
     def supports_quota(self) -> bool:
         return True
+
+    def supports_custom_quota(self) -> bool:
+        return False
+
+    def account_supports_quota(self, account: UpstreamAccount) -> bool:
+        if self.supports_quota():
+            return True
+        if not self.supports_custom_quota():
+            return False
+        return (account.quota_mode or "none").strip().lower() not in {"", "none"}
+
+    def has_quota_credential(self, account: UpstreamAccount) -> bool:
+        if not self.supports_quota() and self.supports_custom_quota():
+            return bool(account.quota_token_encrypted)
+        return bool(get_upstream_credential(account, allow_expired=True))
+
+    def missing_quota_credential(self, account: UpstreamAccount) -> bool:
+        if not self.supports_quota() and self.supports_custom_quota():
+            return not bool(account.quota_token_encrypted)
+        return self.missing_credential(account)
 
     def initial_quota(self) -> QuotaView | None:
         return None
@@ -278,6 +303,21 @@ class Provider:
         return payload
 
     async def fetch_quota(self, account: UpstreamAccount) -> dict[str, Any]:
+        if not self.supports_quota() and self.supports_custom_quota():
+            mode = (account.quota_mode or "none").strip().lower()
+            if not mode or mode == "none":
+                return self.store_quota(account, QuotaView(ok=False, message=GENERIC_QUOTA_UNSUPPORTED))
+            quota_token = get_quota_credential(account)
+            if not quota_token:
+                return self.store_quota(account, QuotaView(ok=False, message="账号尚未配置系统访问令牌"))
+            from app.providers.quota_adapters import load_custom_quota
+
+            view = await load_custom_quota(
+                account,
+                quota_token,
+                relay_headers=self.relay_headers(account),
+            )
+            return self.store_quota(account, view)
         token = get_upstream_credential(account, allow_expired=True)
         if not token:
             return self.store_quota(account, QuotaView(ok=False, message="账号没有可用凭证"))

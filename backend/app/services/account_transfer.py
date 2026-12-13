@@ -16,7 +16,8 @@ from app.crypto import (
 )
 from app.models import UpstreamAccount
 from app.providers import get_provider
-from app.schemas import normalize_website_url
+from app.providers.quota_adapters import QUOTA_MODE_NONE, normalize_quota_mode, normalize_quota_user_id
+from app.schemas import normalize_quota_base_url, normalize_website_url
 from app.services.header_spoof import default_header_spoof, normalize_header_spoof
 from app.services.key_models import ensure_account_prefix, normalize_model_prefix
 
@@ -41,6 +42,9 @@ def export_accounts(db: Session, password: str) -> dict[str, object]:
         api_key = None
         if account.auth_type == "api_key" and account.api_key_encrypted:
             api_key = decrypt_secret(account.api_key_encrypted, settings.app_secret_key)
+        quota_token = None
+        if account.quota_token_encrypted:
+            quota_token = decrypt_secret(account.quota_token_encrypted, settings.app_secret_key)
         accounts.append(
             {
                 "name": account.name,
@@ -52,6 +56,10 @@ def export_accounts(db: Session, password: str) -> dict[str, object]:
                 "model_prefix": account.model_prefix,
                 "header_spoof": account.header_spoof,
                 "api_key": api_key,
+                "quota_mode": account.quota_mode or QUOTA_MODE_NONE,
+                "quota_token": quota_token,
+                "quota_user_id": account.quota_user_id,
+                "quota_base_url": account.quota_base_url,
             }
         )
     payload = json.dumps({"accounts": accounts}, ensure_ascii=False)
@@ -113,6 +121,32 @@ def import_accounts(db: Session, password: str, envelope: dict[str, object]) -> 
             )
         except ValueError:
             header_spoof = default_header_spoof(provider.id)
+        quota_mode = QUOTA_MODE_NONE
+        quota_token_encrypted = None
+        quota_user_id = None
+        quota_base_url = None
+        if provider.supports_custom_quota():
+            try:
+                quota_mode = normalize_quota_mode(
+                    str(entry.get("quota_mode")) if entry.get("quota_mode") is not None else None
+                )
+            except ValueError:
+                quota_mode = QUOTA_MODE_NONE
+            raw_quota_token = entry.get("quota_token")
+            if isinstance(raw_quota_token, str) and raw_quota_token.strip():
+                quota_token_encrypted = encrypt_secret(raw_quota_token.strip(), settings.app_secret_key)
+            try:
+                raw_user_id = entry.get("quota_user_id")
+                quota_user_id = normalize_quota_user_id(raw_user_id if isinstance(raw_user_id, str) else None) or None
+            except ValueError:
+                quota_user_id = None
+            try:
+                raw_quota_url = entry.get("quota_base_url")
+                quota_base_url = (
+                    normalize_quota_base_url(raw_quota_url if isinstance(raw_quota_url, str) else None) or None
+                )
+            except ValueError:
+                quota_base_url = None
         account = UpstreamAccount(
             name=name,
             provider=provider.id,
@@ -120,6 +154,10 @@ def import_accounts(db: Session, password: str, envelope: dict[str, object]) -> 
             base_url=(str(entry.get("base_url") or "").strip() or provider.default_base_url),
             website_url=website_url or None,
             api_key_encrypted=encrypted,
+            quota_mode=quota_mode,
+            quota_token_encrypted=quota_token_encrypted,
+            quota_user_id=quota_user_id,
+            quota_base_url=quota_base_url,
             status=status,
             risk_level=risk_level,
             model_prefix=model_prefix,

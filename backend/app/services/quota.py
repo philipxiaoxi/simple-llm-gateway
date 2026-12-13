@@ -11,7 +11,6 @@ from app.config import get_settings
 from app.db import get_session_factory
 from app.models import UpstreamAccount
 from app.providers import get_provider
-from app.services.credentials import get_upstream_credential
 
 
 async def refresh_quota(account: UpstreamAccount) -> dict[str, Any]:
@@ -41,9 +40,10 @@ def accounts_due_for_quota_refresh(
     ).all()
     due: list[UpstreamAccount] = []
     for account in rows:
-        if not get_provider(account.provider).supports_quota():
+        provider = get_provider(account.provider)
+        if not provider.account_supports_quota(account):
             continue
-        if not get_upstream_credential(account, allow_expired=True):
+        if not provider.has_quota_credential(account):
             continue
         if account.quota_updated_at is None or account.quota_updated_at <= cutoff:
             due.append(account)
@@ -79,9 +79,16 @@ async def refresh_due_quotas() -> int:
 
 def quota_account_stats(db: Session) -> dict[str, Any]:
     rows = db.scalars(
-        select(UpstreamAccount).where(UpstreamAccount.status == "active")
+        select(UpstreamAccount)
+        .options(joinedload(UpstreamAccount.oauth_token))
+        .where(UpstreamAccount.status == "active")
     ).all()
-    usable = [account for account in rows if get_upstream_credential(account, allow_expired=True)]
+    usable = [
+        account
+        for account in rows
+        if get_provider(account.provider).account_supports_quota(account)
+        and get_provider(account.provider).has_quota_credential(account)
+    ]
     timestamps = [account.quota_updated_at for account in usable if account.quota_updated_at is not None]
     return {
         "account_count": len(usable),

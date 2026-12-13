@@ -33,6 +33,12 @@ def get_upstream_credential(account: UpstreamAccount, allow_expired: bool = Fals
     return None
 
 
+def get_quota_credential(account: UpstreamAccount) -> str | None:
+    if not account.quota_token_encrypted:
+        return None
+    return decrypt_secret(account.quota_token_encrypted, get_settings().app_secret_key)
+
+
 def require_upstream_credential(account: UpstreamAccount) -> str:
     from app.providers import is_quota_only
     from app.providers.base import QUOTA_ONLY_MESSAGE

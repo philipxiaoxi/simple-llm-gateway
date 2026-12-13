@@ -171,7 +171,7 @@ def _dashboard_quotas(accounts: list[UpstreamAccount]) -> list[DashboardQuotaAcc
     quotas: list[DashboardQuotaAccountOut] = []
     for account in accounts:
         provider = get_provider(account.provider)
-        if account.status != "active" or not account.pinned or not provider.supports_quota():
+        if account.status != "active" or not account.pinned or not provider.account_supports_quota(account):
             continue
         parsed: dict = {}
         if account.quota_json:
@@ -184,11 +184,14 @@ def _dashboard_quotas(accounts: list[UpstreamAccount]) -> list[DashboardQuotaAcc
         items = _quota_items(parsed)
         message = parsed.get("message")
         if not items and not message:
-            message = (
-                "账号缺少凭证，无法查询额度"
-                if provider.missing_credential(account)
-                else "还没有额度数据，点「刷新额度」拉取"
-            )
+            if provider.missing_quota_credential(account):
+                message = (
+                    "账号缺少系统访问令牌，无法查询额度"
+                    if not provider.supports_quota() and provider.supports_custom_quota()
+                    else "账号缺少凭证，无法查询额度"
+                )
+            else:
+                message = "还没有额度数据，点「刷新额度」拉取"
         quotas.append(
             DashboardQuotaAccountOut(
                 id=account.id,

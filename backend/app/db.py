@@ -183,6 +183,10 @@ def _ensure_columns(engine: Engine) -> None:
         "header_spoof": "ALTER TABLE upstream_accounts ADD COLUMN header_spoof VARCHAR(16) DEFAULT 'none' NOT NULL",
         "pinned": "ALTER TABLE upstream_accounts ADD COLUMN pinned BOOLEAN DEFAULT 0 NOT NULL",
         "pin_order": "ALTER TABLE upstream_accounts ADD COLUMN pin_order INTEGER DEFAULT 0 NOT NULL",
+        "quota_mode": "ALTER TABLE upstream_accounts ADD COLUMN quota_mode VARCHAR(32) DEFAULT 'none' NOT NULL",
+        "quota_token_encrypted": "ALTER TABLE upstream_accounts ADD COLUMN quota_token_encrypted TEXT",
+        "quota_user_id": "ALTER TABLE upstream_accounts ADD COLUMN quota_user_id VARCHAR(64)",
+        "quota_base_url": "ALTER TABLE upstream_accounts ADD COLUMN quota_base_url VARCHAR(512)",
     }
     skill_settings_statements = {
         "report_account_id": "ALTER TABLE skill_classification_settings ADD COLUMN report_account_id INTEGER",

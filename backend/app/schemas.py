@@ -6,6 +6,11 @@ from urllib.parse import urlparse
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from app.providers.quota_adapters import (
+    QUOTA_MODE_NONE,
+    normalize_quota_user_id,
+    optional_quota_mode,
+)
 from app.services.header_spoof import normalize_header_spoof
 
 
@@ -22,6 +27,18 @@ def normalize_website_url(value: str | None) -> str | None:
     parsed = urlparse(normalized)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         raise ValueError("官网地址必须是有效的 HTTP(S) 地址")
+    return normalized
+
+
+def normalize_quota_base_url(value: str | None) -> str | None:
+    if value is None:
+        return None
+    normalized = value.strip()
+    if not normalized:
+        return ""
+    parsed = urlparse(normalized)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise ValueError("额度站点地址必须是有效的 HTTP(S) 地址")
     return normalized
 
 
@@ -189,9 +206,16 @@ class AccountCreate(BaseModel):
     risk_level: str = "low"
     model_prefix: str | None = None
     header_spoof: str | None = None
+    quota_mode: str = QUOTA_MODE_NONE
+    quota_token: str | None = None
+    quota_user_id: str | None = None
+    quota_base_url: str | None = None
 
     _normalize_website_url = field_validator("website_url")(normalize_website_url)
+    _normalize_quota_base_url = field_validator("quota_base_url")(normalize_quota_base_url)
     _normalize_header_spoof = field_validator("header_spoof")(optional_header_spoof)
+    _normalize_quota_mode = field_validator("quota_mode")(optional_quota_mode)
+    _normalize_quota_user_id = field_validator("quota_user_id")(normalize_quota_user_id)
 
 
 class AccountExportRequest(BaseModel):
@@ -214,9 +238,17 @@ class AccountUpdate(BaseModel):
     risk_level: str | None = None
     header_spoof: str | None = None
     pinned: bool | None = None
+    quota_mode: str | None = None
+    quota_token: str | None = None
+    clear_quota_token: bool = False
+    quota_user_id: str | None = None
+    quota_base_url: str | None = None
 
     _normalize_website_url = field_validator("website_url")(normalize_website_url)
+    _normalize_quota_base_url = field_validator("quota_base_url")(normalize_quota_base_url)
     _normalize_header_spoof = field_validator("header_spoof")(optional_header_spoof)
+    _normalize_quota_mode = field_validator("quota_mode")(optional_quota_mode)
+    _normalize_quota_user_id = field_validator("quota_user_id")(normalize_quota_user_id)
 
 
 class PinnedAccountsOrder(BaseModel):
@@ -319,6 +351,12 @@ class AccountOut(BaseModel):
     last_probe_at: datetime | None
     quota: Any | None = None
     quota_updated_at: datetime | None
+    supports_quota: bool = False
+    quota_mode: str = QUOTA_MODE_NONE
+    has_quota_token: bool = False
+    quota_token: str | None = None
+    quota_user_id: str | None = None
+    quota_base_url: str | None = None
     models: list[ModelCapsOut] = Field(default_factory=list)
     model_prefix: str | None = None
     header_spoof: str = "none"
@@ -896,6 +934,7 @@ class ProviderOut(BaseModel):
     auth_type: str
     base_url: str
     supports_quota: bool = True
+    supports_custom_quota: bool = False
     models: list[str] = Field(default_factory=list)
 
 

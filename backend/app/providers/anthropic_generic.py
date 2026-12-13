@@ -138,6 +138,9 @@ class AnthropicGenericProvider(Provider):
     def supports_quota(self) -> bool:
         return False
 
+    def supports_custom_quota(self) -> bool:
+        return True
+
     def initial_quota(self) -> QuotaView | None:
         return None
 

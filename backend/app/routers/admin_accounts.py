@@ -12,6 +12,7 @@ from app.deps import get_current_admin
 from app.models import Admin, GatewayAgentRoute, OAuthState, RequestLog, UpstreamAccount
 from app.providers import get_provider, is_quota_only, list_providers
 from app.providers.base import QUOTA_ONLY_MESSAGE
+from app.providers.quota_adapters import QUOTA_MODE_NONE, normalize_quota_mode
 from app.schemas import (
     AccountCreate,
     AccountExportRequest,
@@ -54,6 +55,7 @@ def admin_list_providers() -> list[ProviderOut]:
             auth_type=provider.auth_type,
             base_url=provider.default_base_url,
             supports_quota=provider.supports_quota(),
+            supports_custom_quota=provider.supports_custom_quota(),
             models=list(provider.default_models),
         )
         for provider in list_providers()
@@ -86,6 +88,16 @@ def create_account(
     encrypted = None
     if payload.api_key:
         encrypted = encrypt_secret(payload.api_key, get_settings().app_secret_key)
+    quota_mode = QUOTA_MODE_NONE
+    quota_token_encrypted = None
+    quota_user_id = None
+    quota_base_url = None
+    if provider.supports_custom_quota():
+        quota_mode = normalize_quota_mode(payload.quota_mode)
+        if payload.quota_token and payload.quota_token.strip():
+            quota_token_encrypted = encrypt_secret(payload.quota_token.strip(), get_settings().app_secret_key)
+        quota_user_id = (payload.quota_user_id or "").strip() or None
+        quota_base_url = (payload.quota_base_url or "").strip() or None
     account = UpstreamAccount(
         name=payload.name,
         provider=payload.provider,
@@ -94,6 +106,10 @@ def create_account(
         base_url=(payload.base_url or "").strip() or provider.default_base_url,
         website_url=(payload.website_url or "").strip() or None,
         api_key_encrypted=encrypted,
+        quota_mode=quota_mode,
+        quota_token_encrypted=quota_token_encrypted,
+        quota_user_id=quota_user_id,
+        quota_base_url=quota_base_url,
         status=payload.status,
         risk_level=payload.risk_level,
         updated_at=utcnow(),
@@ -215,6 +231,31 @@ def update_account(
         account.risk_level = payload.risk_level
     if payload.api_key:
         account.api_key_encrypted = encrypt_secret(payload.api_key, get_settings().app_secret_key)
+    effective_provider = get_provider(account.provider)
+    if effective_provider.supports_custom_quota():
+        if payload.quota_mode is not None:
+            next_quota_mode = normalize_quota_mode(payload.quota_mode)
+            if next_quota_mode != account.quota_mode:
+                account.quota_mode = next_quota_mode
+                account.quota_json = None
+                account.quota_updated_at = None
+        if payload.clear_quota_token:
+            account.quota_token_encrypted = None
+        elif payload.quota_token and payload.quota_token.strip():
+            account.quota_token_encrypted = encrypt_secret(
+                payload.quota_token.strip(), get_settings().app_secret_key
+            )
+        if "quota_user_id" in payload.model_fields_set:
+            account.quota_user_id = (payload.quota_user_id or "").strip() or None
+        if "quota_base_url" in payload.model_fields_set:
+            account.quota_base_url = (payload.quota_base_url or "").strip() or None
+    elif provider_changed:
+        account.quota_mode = QUOTA_MODE_NONE
+        account.quota_token_encrypted = None
+        account.quota_user_id = None
+        account.quota_base_url = None
+        account.quota_json = None
+        account.quota_updated_at = None
     if "model_prefix" in payload.model_fields_set:
         try:
             prefix = normalize_model_prefix(payload.model_prefix)

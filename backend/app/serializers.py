@@ -6,7 +6,7 @@ from typing import Any
 from app.config import get_settings
 from app.crypto import decrypt_secret
 from app.models import ApiKey, RequestLog, UpstreamAccount
-from app.providers import is_quota_only
+from app.providers import get_provider, is_quota_only
 from app.schemas import (
     AccountOut,
     KeyBoundAccountOut,
@@ -25,6 +25,9 @@ def account_to_out(account: UpstreamAccount, reveal: bool = False) -> AccountOut
     api_key = None
     if reveal and account.api_key_encrypted:
         api_key = decrypt_secret(account.api_key_encrypted, settings.app_secret_key)
+    quota_token = None
+    if reveal and account.quota_token_encrypted:
+        quota_token = decrypt_secret(account.quota_token_encrypted, settings.app_secret_key)
     quota: Any = None
     if account.quota_json:
         try:
@@ -32,6 +35,11 @@ def account_to_out(account: UpstreamAccount, reveal: bool = False) -> AccountOut
         except json.JSONDecodeError:
             quota = account.quota_json
     quota_only = is_quota_only(account.provider)
+    try:
+        provider_obj = get_provider(account.provider)
+        supports_quota = provider_obj.account_supports_quota(account)
+    except ValueError:
+        supports_quota = False
     models = [] if quota_only else [serialize_record(record) for record in parse_model_records(account.models_json)]
     has_credential = account.source == "agent" or bool(account.api_key_encrypted) or (
         account.oauth_token is not None and bool(account.oauth_token.access_token_encrypted)
@@ -56,6 +64,12 @@ def account_to_out(account: UpstreamAccount, reveal: bool = False) -> AccountOut
         last_probe_at=None if quota_only else account.last_probe_at,
         quota=quota,
         quota_updated_at=account.quota_updated_at,
+        supports_quota=supports_quota,
+        quota_mode=account.quota_mode or "none",
+        has_quota_token=bool(account.quota_token_encrypted),
+        quota_token=quota_token,
+        quota_user_id=account.quota_user_id,
+        quota_base_url=account.quota_base_url,
         models=models,
         models_updated_at=None if quota_only else account.models_updated_at,
         model_prefix=account.model_prefix,

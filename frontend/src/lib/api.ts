@@ -145,6 +145,7 @@ export type Provider = {
   auth_type: string
   base_url: string
   supports_quota: boolean
+  supports_custom_quota?: boolean
   models: string[]
 }
 
@@ -193,6 +194,12 @@ export type Account = {
   last_probe_at: string | null
   quota: AccountQuota | null
   quota_updated_at: string | null
+  supports_quota?: boolean
+  quota_mode?: 'none' | 'new_api'
+  has_quota_token?: boolean
+  quota_token?: string | null
+  quota_user_id?: string | null
+  quota_base_url?: string | null
   models: ModelCaps[]
   model_prefix?: string | null
   header_spoof: 'none' | 'grok' | 'opencode' | 'claude_code' | 'codex'
