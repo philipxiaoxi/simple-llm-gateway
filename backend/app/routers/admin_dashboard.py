@@ -185,11 +185,16 @@ def _dashboard_quotas(accounts: list[UpstreamAccount]) -> list[DashboardQuotaAcc
         message = parsed.get("message")
         if not items and not message:
             if provider.missing_quota_credential(account):
-                message = (
-                    "账号缺少系统访问令牌，无法查询额度"
-                    if not provider.supports_quota() and provider.supports_custom_quota()
-                    else "账号缺少凭证，无法查询额度"
-                )
+                from app.providers.quota_adapters import quota_mode_uses_account_key
+
+                if not provider.supports_quota() and provider.supports_custom_quota():
+                    message = (
+                        "账号缺少 API Key 或额度令牌，无法查询额度"
+                        if quota_mode_uses_account_key(account.quota_mode)
+                        else "账号缺少系统访问令牌，无法查询额度"
+                    )
+                else:
+                    message = "账号缺少凭证，无法查询额度"
             else:
                 message = "还没有额度数据，点「刷新额度」拉取"
         quotas.append(

@@ -122,12 +122,18 @@ class Provider:
 
     def has_quota_credential(self, account: UpstreamAccount) -> bool:
         if not self.supports_quota() and self.supports_custom_quota():
-            return bool(account.quota_token_encrypted)
+            if account.quota_token_encrypted:
+                return True
+            from app.providers.quota_adapters import quota_mode_uses_account_key
+
+            if quota_mode_uses_account_key(account.quota_mode):
+                return bool(get_upstream_credential(account, allow_expired=True))
+            return False
         return bool(get_upstream_credential(account, allow_expired=True))
 
     def missing_quota_credential(self, account: UpstreamAccount) -> bool:
         if not self.supports_quota() and self.supports_custom_quota():
-            return not bool(account.quota_token_encrypted)
+            return not self.has_quota_credential(account)
         return self.missing_credential(account)
 
     def initial_quota(self) -> QuotaView | None:
@@ -307,11 +313,18 @@ class Provider:
             mode = (account.quota_mode or "none").strip().lower()
             if not mode or mode == "none":
                 return self.store_quota(account, QuotaView(ok=False, message=GENERIC_QUOTA_UNSUPPORTED))
-            quota_token = get_quota_credential(account)
-            if not quota_token:
-                return self.store_quota(account, QuotaView(ok=False, message="账号尚未配置系统访问令牌"))
-            from app.providers.quota_adapters import load_custom_quota
+            from app.providers.quota_adapters import load_custom_quota, quota_mode_uses_account_key
 
+            quota_token = get_quota_credential(account)
+            if not quota_token and quota_mode_uses_account_key(mode):
+                quota_token = get_upstream_credential(account, allow_expired=True)
+            if not quota_token:
+                missing_msg = (
+                    "账号尚未配置 API Key 或额度令牌"
+                    if quota_mode_uses_account_key(mode)
+                    else "账号尚未配置系统访问令牌"
+                )
+                return self.store_quota(account, QuotaView(ok=False, message=missing_msg))
             view = await load_custom_quota(
                 account,
                 quota_token,

@@ -195,7 +195,7 @@ export type Account = {
   quota: AccountQuota | null
   quota_updated_at: string | null
   supports_quota?: boolean
-  quota_mode?: 'none' | 'new_api'
+  quota_mode?: 'none' | 'new_api' | 'right_code'
   has_quota_token?: boolean
   quota_token?: string | null
   quota_user_id?: string | null

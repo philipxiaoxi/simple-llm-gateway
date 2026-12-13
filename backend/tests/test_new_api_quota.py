@@ -13,6 +13,7 @@ from app.providers.quota_adapters import (
     new_api_origin,
     new_api_quota_items,
     parse_new_api_status,
+    right_code_quota_items,
 )
 from app.services.quota import accounts_due_for_quota_refresh, quota_account_stats, refresh_due_quotas
 
@@ -419,3 +420,118 @@ def test_export_and_import_preserves_custom_quota_config(
 
     revealed = client.get(f"/api/admin/accounts/{restored['id']}?reveal=1", headers=auth_headers).json()
     assert revealed["quota_token"] == "sys-export-token"
+
+
+def test_right_code_quota_items_balance_and_subscriptions() -> None:
+    # 实测纯按量返回
+    pure = right_code_quota_items({"balance": 18.64274, "subscriptions": []})
+    assert [(i.label, i.type, i.value) for i in pure] == [("USD", "text", "$18.64")]
+
+    # 带套餐返回
+    with_sub = right_code_quota_items(
+        {
+            "balance": 5.5,
+            "subscription": {"total_quota": 60.0, "used_quota": 15.0, "remaining_quota": 45.0},
+            "subscriptions": [
+                {
+                    "name": "Codex 月卡",
+                    "expired_at": "2026-12-31T16:00:00Z",
+                    "reset_today": False,
+                }
+            ],
+        }
+    )
+    assert [(i.label, i.type, i.value) for i in with_sub] == [
+        ("USD", "text", "$5.50"),
+        ("Codex 月卡", "progress", 25.0),
+        ("Codex 月卡", "text", "$15.00 / $60.00 · 到期：2026-12-31T16:00:00Z · 今日未重置"),
+    ]
+
+
+def test_right_code_reuses_account_api_key_and_background_refresh(
+    client: TestClient, auth_headers: dict[str, str]
+) -> None:
+    created = client.post(
+        "/api/admin/accounts",
+        headers=auth_headers,
+        json={
+            "name": "Right Code Claude",
+            "provider": "anthropic_generic",
+            "base_url": "https://api.site",
+            "api_key": "sk-rc-chat-key",
+            "quota_mode": "right_code",
+        },
+    )
+    assert created.status_code == 200
+    body = created.json()
+    account_id = body["id"]
+    assert body["supports_quota"] is True
+    assert body["quota_mode"] == "right_code"
+    assert body["has_quota_token"] is False
+
+    # 后台刷新应能识别仅配了 api_key 的 right_code 账号
+    session = get_session_factory()()
+    try:
+        due_ids = {item.id for item in accounts_due_for_quota_refresh(session)}
+        assert account_id in due_ids
+    finally:
+        session.close()
+
+    calls: list[tuple[str, dict[str, str]]] = []
+
+    class FakeResponse:
+        def __init__(self, status_code: int, payload: dict) -> None:
+            self.status_code = status_code
+            self._payload = payload
+            self.text = str(payload)
+
+        def json(self) -> dict:
+            return self._payload
+
+    async def fake_get(url: str, headers: dict[str, str] | None = None):
+        calls.append((url, dict(headers or {})))
+        return FakeResponse(200, {"balance": 18.64274, "subscriptions": []})
+
+    with patch("app.providers.quota_adapters.httpx.AsyncClient") as client_cls:
+        instance = AsyncMock()
+        instance.get = AsyncMock(side_effect=fake_get)
+        instance.__aenter__.return_value = instance
+        instance.__aexit__.return_value = None
+        client_cls.return_value = instance
+        resp = client.post(f"/api/admin/accounts/{account_id}/quota", headers=auth_headers)
+
+    assert resp.status_code == 200
+    assert resp.json()["ok"] is True
+    assert resp.json()["items"] == [{"label": "USD", "type": "text", "value": "$18.64"}]
+    assert calls == [
+        (
+            "https://api.site/account/summary",
+            {"Authorization": "Bearer sk-rc-chat-key", "Accept": "application/json"},
+        )
+    ]
+
+    # 覆盖独立额度令牌时应优先使用额度令牌，401 返回上游 message
+    client.patch(
+        f"/api/admin/accounts/{account_id}",
+        headers=auth_headers,
+        json={"quota_token": "sk-rc-override", "quota_base_url": "https://rightapi.io/draw"},
+    )
+    calls.clear()
+
+    async def fake_reject(url: str, headers: dict[str, str] | None = None):
+        calls.append((url, dict(headers or {})))
+        return FakeResponse(401, {"status": 401, "error": "Unauthorized", "message": "Invalid API Key"})
+
+    with patch("app.providers.quota_adapters.httpx.AsyncClient") as client_cls:
+        instance = AsyncMock()
+        instance.get = AsyncMock(side_effect=fake_reject)
+        instance.__aenter__.return_value = instance
+        instance.__aexit__.return_value = None
+        client_cls.return_value = instance
+        err_resp = client.post(f"/api/admin/accounts/{account_id}/quota", headers=auth_headers)
+
+    assert err_resp.status_code == 200
+    assert err_resp.json()["ok"] is False
+    assert err_resp.json()["message"] == "Invalid API Key"
+    assert calls[0][0] == "https://rightapi.io/account/summary"
+    assert calls[0][1]["Authorization"] == "Bearer sk-rc-override"

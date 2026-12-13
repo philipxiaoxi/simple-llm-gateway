@@ -47,14 +47,23 @@ const HEADER_SPOOF_LABELS: Record<HeaderSpoof, string> = {
   codex: '伪装 Codex CLI',
 }
 
-type CustomQuotaMode = 'new_api'
+type CustomQuotaMode = 'new_api' | 'right_code'
 
 const CUSTOM_QUOTA_MODE_OPTIONS: readonly { value: CustomQuotaMode; label: string }[] = [
   { value: 'new_api', label: 'New API / One API（系统访问令牌）' },
+  { value: 'right_code', label: 'Right Code / RightAPI（复用 API Key）' },
 ]
 
 const CUSTOM_QUOTA_MODE_LABELS: Record<string, string> = {
   new_api: 'New API 额度',
+  right_code: 'Right Code 额度',
+}
+
+function accountHasQuotaAuth(account: Account): boolean {
+  if (account.quota_mode === 'right_code') {
+    return Boolean(account.has_quota_token || account.has_credential)
+  }
+  return Boolean(account.has_quota_token)
 }
 
 function accountSupportsQuota(account: Account, providers: Provider[]): boolean {
@@ -101,7 +110,7 @@ function AccountEditor({
   const initialQuotaEnabled = Boolean(account?.quota_mode && account.quota_mode !== 'none')
   const [quotaEnabled, setQuotaEnabled] = useState(initialQuotaEnabled)
   const [quotaMode, setQuotaMode] = useState<CustomQuotaMode>(
-    account?.quota_mode === 'new_api' ? 'new_api' : 'new_api',
+    account?.quota_mode === 'right_code' ? 'right_code' : 'new_api',
   )
   const [quotaToken, setQuotaToken] = useState('')
   const [clearQuotaToken, setClearQuotaToken] = useState(false)
@@ -331,7 +340,7 @@ function AccountEditor({
               <div className="min-w-0">
                 <div className="text-sm font-medium text-paper">额度查询</div>
                 <div className="mt-0.5 text-xs text-mist">
-                  开启后可在账号页与概览刷新并展示上游余额（如 New API / 4Router）。
+                  开启后可在账号页与概览刷新并展示上游余额（如 New API / 4Router / Right Code）。
                 </div>
               </div>
               <Switch
@@ -358,7 +367,7 @@ function AccountEditor({
                   </Field>
                 </div>
                 <div className="sm:col-span-2">
-                  <Field label="系统访问令牌">
+                  <Field label={quotaMode === 'right_code' ? '额度专用令牌（可选）' : '系统访问令牌'}>
                     <Input
                       type="password"
                       autoComplete="off"
@@ -371,12 +380,18 @@ function AccountEditor({
                       placeholder={
                         editing && account?.has_quota_token && !clearQuotaToken
                           ? '已配置，不改请留空'
-                          : '从上游「个人设置 → 系统访问令牌」复制'
+                          : quotaMode === 'right_code'
+                            ? '留空则默认复用上方 API Key'
+                            : '从上游「个人设置 → 系统访问令牌」复制'
                       }
                     />
                   </Field>
                   <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-xs text-mist">
-                    <span>仅用于调用 /api/user/self 读取余额，独立加密保存，不参与模型对话转发。</span>
+                    <span>
+                      {quotaMode === 'right_code'
+                        ? '默认使用当前账号的 API Key 调用 /account/summary 查询余额；如需用另一把 Key 查询，可在此覆盖。'
+                        : '仅用于调用 /api/user/self 读取余额，独立加密保存，不参与模型对话转发。'}
+                    </span>
                     {editing && account?.has_quota_token ? (
                       <button
                         type="button"
@@ -391,23 +406,27 @@ function AccountEditor({
                     ) : null}
                   </div>
                 </div>
-                <Field label="用户 ID（可选）">
-                  <Input
-                    className="font-mono"
-                    value={quotaUserId}
-                    onChange={(event) => setQuotaUserId(event.target.value)}
-                    placeholder="部分站点需 New-Api-User"
-                  />
-                </Field>
-                <Field label="额度站点地址（可选）">
-                  <Input
-                    className="font-mono"
-                    type="url"
-                    value={quotaBaseUrl}
-                    onChange={(event) => setQuotaBaseUrl(event.target.value)}
-                    placeholder="留空则取 Base URL 根地址"
-                  />
-                </Field>
+                {quotaMode === 'new_api' ? (
+                  <Field label="用户 ID（可选）">
+                    <Input
+                      className="font-mono"
+                      value={quotaUserId}
+                      onChange={(event) => setQuotaUserId(event.target.value)}
+                      placeholder="部分站点需 New-Api-User"
+                    />
+                  </Field>
+                ) : null}
+                <div className={quotaMode === 'new_api' ? undefined : 'sm:col-span-2'}>
+                  <Field label="额度站点地址（可选）">
+                    <Input
+                      className="font-mono"
+                      type="url"
+                      value={quotaBaseUrl}
+                      onChange={(event) => setQuotaBaseUrl(event.target.value)}
+                      placeholder="留空则取 Base URL 根地址"
+                    />
+                  </Field>
+                </div>
               </div>
             ) : null}
           </div>
@@ -1660,9 +1679,9 @@ export function AccountsPage() {
                 <Badge tone="info">{HEADER_SPOOF_LABELS[account.header_spoof] || '已伪装'}</Badge>
               ) : null}
               {account.quota_mode && account.quota_mode !== 'none' ? (
-                <Badge tone={account.has_quota_token ? 'info' : 'warn'}>
+                <Badge tone={accountHasQuotaAuth(account) ? 'info' : 'warn'}>
                   {CUSTOM_QUOTA_MODE_LABELS[account.quota_mode] || account.quota_mode}
-                  {account.has_quota_token ? '' : ' · 缺令牌'}
+                  {accountHasQuotaAuth(account) ? '' : ' · 缺令牌'}
                 </Badge>
               ) : null}
               {account.last_probe_ok === true ? <Badge tone="ok">探测正常</Badge> : null}
@@ -2042,7 +2061,11 @@ function AccountDetailPage({
                     <InfoField label="额度查询">
                       {account.quota_mode && account.quota_mode !== 'none'
                         ? `${CUSTOM_QUOTA_MODE_LABELS[account.quota_mode] || account.quota_mode} · ${
-                            account.has_quota_token ? '已配置令牌' : '缺令牌'
+                            account.has_quota_token
+                              ? '已配置单独令牌'
+                              : account.quota_mode === 'right_code' && account.has_credential
+                                ? '复用 API Key'
+                                : '缺令牌'
                           }`
                         : '关闭'}
                     </InfoField>

@@ -10,14 +10,21 @@ from app.providers.base import QuotaItem, QuotaView, quota_error_view, quota_htt
 
 QUOTA_MODE_NONE = "none"
 QUOTA_MODE_NEW_API = "new_api"
+QUOTA_MODE_RIGHT_CODE = "right_code"
 
 # 通用供应商可选的额度查询模式（后续接入其他中转协议只需在此登记适配器）
 CUSTOM_QUOTA_MODES: tuple[tuple[str, str], ...] = (
     (QUOTA_MODE_NEW_API, "New API / One API"),
+    (QUOTA_MODE_RIGHT_CODE, "Right Code / RightAPI"),
 )
 ALLOWED_QUOTA_MODES = frozenset({QUOTA_MODE_NONE, *(mode_id for mode_id, _ in CUSTOM_QUOTA_MODES)})
 
 DEFAULT_NEW_API_QUOTA_PER_UNIT = 500_000.0
+
+
+def quota_mode_uses_account_key(mode: str | None) -> bool:
+    """该额度协议是否允许默认复用账号自身的 API Key。"""
+    return (mode or "").strip().lower() == QUOTA_MODE_RIGHT_CODE
 
 
 def normalize_quota_mode(value: str | None) -> str:
@@ -58,15 +65,18 @@ def _as_number(value: Any) -> float | None:
 
 
 def new_api_origin(base_url: str, quota_base_url: str | None = None) -> str:
-    """解析 New API 站点根地址。
+    """解析站点根地址。
 
-    优先使用单独填写的额度站点地址（允许带子路径，自动去掉末尾 /v1）；
+    优先使用单独填写的额度站点地址（允许带子路径，自动去掉末尾 /v1 或 /draw）；
     留空时从账号 base_url 提取 scheme://netloc。
     """
     explicit = (quota_base_url or "").strip().rstrip("/")
     if explicit:
-        if explicit.lower().endswith("/v1"):
-            explicit = explicit[:-3].rstrip("/")
+        lower = explicit.lower()
+        for suffix in ("/v1", "/draw"):
+            if lower.endswith(suffix):
+                explicit = explicit[: -len(suffix)].rstrip("/")
+                break
         return explicit
     parts = urlsplit((base_url or "").strip())
     if parts.scheme and parts.netloc:
@@ -261,6 +271,112 @@ async def load_new_api_quota(
     return QuotaView(ok=True, items=items)
 
 
+def _right_code_subscription_items(entry: dict[str, Any], index: int) -> list[QuotaItem]:
+    total = _as_number(entry.get("total_quota"))
+    used = _as_number(entry.get("used_quota"))
+    remaining = _as_number(entry.get("remaining_quota"))
+    if used is None and total is not None and remaining is not None:
+        used = max(0.0, total - remaining)
+    if remaining is None and total is not None and used is not None:
+        remaining = max(0.0, total - used)
+
+    name = str(entry.get("name") or "").strip() or (f"套餐 {index + 1}" if index > 0 else "套餐额度")
+    items: list[QuotaItem] = []
+    if total is not None and total > 0 and used is not None:
+        percent = round(min(max(used / total * 100, 0.0), 100.0), 1)
+        items.append(QuotaItem(label=name, type="progress", value=percent))
+        details = [f"${used:.2f} / ${total:.2f}"]
+        expired_at = str(entry.get("expired_at") or "").strip()
+        if expired_at:
+            details.append(f"到期：{expired_at}")
+        reset_today = entry.get("reset_today")
+        if isinstance(reset_today, bool):
+            details.append("今日已重置" if reset_today else "今日未重置")
+        items.append(QuotaItem(label=name, type="text", value=" · ".join(details)))
+    elif remaining is not None:
+        items.append(QuotaItem(label=name, type="text", value=f"剩余 ${remaining:.2f}"))
+    return items
+
+
+def right_code_quota_items(raw: dict[str, Any]) -> list[QuotaItem]:
+    """解析 Right Code / RightAPI `/account/summary` 返回的余额与套餐信息。"""
+    items: list[QuotaItem] = []
+    balance = _as_number(raw.get("balance"))
+    if balance is not None:
+        items.append(QuotaItem(label="USD", type="text", value=f"${balance:.2f}"))
+
+    raw_subs = raw.get("subscriptions")
+    sub_summary = raw.get("subscription") if isinstance(raw.get("subscription"), dict) else None
+    has_sub_items = False
+    if isinstance(raw_subs, list) and raw_subs:
+        for index, sub in enumerate(raw_subs):
+            if not isinstance(sub, dict):
+                continue
+            merged = dict(sub)
+            if index == 0 and sub_summary:
+                for field in ("total_quota", "used_quota", "remaining_quota"):
+                    if merged.get(field) is None and sub_summary.get(field) is not None:
+                        merged[field] = sub_summary[field]
+            sub_items = _right_code_subscription_items(merged, index)
+            if sub_items:
+                has_sub_items = True
+                items.extend(sub_items)
+    elif sub_summary:
+        sub_items = _right_code_subscription_items(sub_summary, 0)
+        if sub_items:
+            has_sub_items = True
+            items.extend(sub_items)
+
+    if balance is not None and balance <= 0 and not has_sub_items:
+        items.append(QuotaItem(label="状态", type="text", value="余额不足，可能无法继续调用"))
+    return items
+
+
+async def load_right_code_quota(
+    account: UpstreamAccount,
+    token: str,
+    *,
+    relay_headers: dict[str, str] | None = None,
+) -> QuotaView:
+    origin = new_api_origin(account.base_url, account.quota_base_url)
+    if not origin:
+        return QuotaView(ok=False, message="无法从账号地址解析站点根地址，请检查 Base URL 或填写额度站点地址")
+
+    cleaned_token = _strip_bearer(token)
+    if not cleaned_token:
+        return QuotaView(ok=False, message="账号尚未配置 API Key 或额度令牌")
+
+    headers = {
+        **dict(relay_headers or {}),
+        "Authorization": f"Bearer {cleaned_token}",
+        "Accept": "application/json",
+    }
+    async with httpx.AsyncClient(timeout=quota_http_timeout(), follow_redirects=True) as client:
+        try:
+            response = await client.get(f"{origin}/account/summary", headers=headers)
+        except httpx.HTTPError as error:
+            return quota_error_view(error)
+
+    if response.status_code in (401, 403):
+        detail = _extract_error_message(response)
+        return QuotaView(ok=False, message=detail or "API Key 无效或无权查询额度")
+    if response.status_code >= 400:
+        detail = _extract_error_message(response)
+        return QuotaView(ok=False, message=detail or f"{response.status_code} {response.text[:300]}")
+
+    try:
+        raw = response.json()
+    except ValueError:
+        return QuotaView(ok=False, message="上游返回的不是 JSON")
+    if not isinstance(raw, dict):
+        return QuotaView(ok=False, message="额度格式无法识别")
+
+    items = right_code_quota_items(raw)
+    if not items:
+        return QuotaView(ok=False, message="没有解析到额度信息")
+    return QuotaView(ok=True, items=items)
+
+
 async def load_custom_quota(
     account: UpstreamAccount,
     token: str,
@@ -270,4 +386,6 @@ async def load_custom_quota(
     mode = normalize_quota_mode(account.quota_mode)
     if mode == QUOTA_MODE_NEW_API:
         return await load_new_api_quota(account, token, relay_headers=relay_headers)
+    if mode == QUOTA_MODE_RIGHT_CODE:
+        return await load_right_code_quota(account, token, relay_headers=relay_headers)
     return QuotaView(ok=False, message="当前账号未开启额度查询")
