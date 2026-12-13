@@ -111,7 +111,7 @@
 :root {
   color-scheme: dark;
   --app-header: 3rem;
-  --app-tab: 3.5rem;
+  --app-tab: 4.25rem;
   --app-content-max: 1600px;
   /* 顶部安全区默认 0，仅在独立窗口下取 env()，避免普通标签页重复留白 */
   --safe-top: 0px;
@@ -134,13 +134,21 @@
   --shadow-glow: 0 0 0 1px rgb(200 245 66 / 0.25);
   --shadow-glow-soft: 0 0 30px -8px rgb(200 245 66 / 0.5);
 
-  /* iOS 26 风格悬浮玻璃胶囊与顶部渐隐遮罩（深浅主题各自独立取值） */
+  /* iOS 26 风格悬浮玻璃胶囊与顶部/底部渐隐遮罩（深浅主题各自独立取值） */
   --glass-surface: rgb(24 29 39 / 0.76);
   --glass-border: rgb(255 255 255 / 0.13);
   --glass-highlight: inset 0 1px 0 rgb(255 255 255 / 0.11);
   --glass-shadow: 0 8px 24px rgb(0 0 0 / 0.36);
+  --glass-dock: rgb(20 25 34 / 0.74);
+  --glass-dock-border: rgb(255 255 255 / 0.14);
+  --glass-dock-highlight: inset 0 1px 0 rgb(255 255 255 / 0.15), inset 0 -1px 0 rgb(255 255 255 / 0.04);
+  --glass-dock-shadow: 0 12px 34px rgb(0 0 0 / 0.48), 0 2px 8px rgb(0 0 0 / 0.28);
+  --glass-active-pill: rgb(200 245 66 / 0.14);
+  --glass-active-border: rgb(200 245 66 / 0.24);
   --top-scrim-mid: rgb(11 13 17 / 0.78);
   --top-scrim-soft: rgb(11 13 17 / 0.32);
+  --bottom-scrim-strong: rgb(11 13 17 / 0.88);
+  --bottom-scrim-soft: rgb(11 13 17 / 0.34);
 }
 
 /* 阴影工具类：显式引用 CSS 变量，主题切换后才能生效（@theme 里的 shadow 令牌会被内联） */
@@ -220,8 +228,16 @@ html[data-theme='light'] {
   --glass-border: rgb(15 23 42 / 0.1);
   --glass-highlight: inset 0 1px 0 rgb(255 255 255 / 0.85);
   --glass-shadow: 0 6px 20px rgb(15 23 42 / 0.1);
+  --glass-dock: rgb(255 255 255 / 0.78);
+  --glass-dock-border: rgb(15 23 42 / 0.1);
+  --glass-dock-highlight: inset 0 1px 0 rgb(255 255 255 / 0.94), inset 0 -1px 0 rgb(15 23 42 / 0.04);
+  --glass-dock-shadow: 0 10px 28px rgb(15 23 42 / 0.14), 0 2px 6px rgb(15 23 42 / 0.06);
+  --glass-active-pill: rgb(79 122 16 / 0.12);
+  --glass-active-border: rgb(79 122 16 / 0.22);
   --top-scrim-mid: rgb(238 242 248 / 0.82);
   --top-scrim-soft: rgb(238 242 248 / 0.34);
+  --bottom-scrim-strong: rgb(238 242 248 / 0.9);
+  --bottom-scrim-soft: rgb(238 242 248 / 0.38);
 }
 
 [data-density="compact"] {
@@ -333,6 +349,16 @@ html[data-modal-open='true'] [data-app-scroll] {
   );
 }
 
+/* 移动端底部柔和渐隐遮罩：与顶部遮罩首尾呼应，让内容平滑滑入玻璃底栏下方 */
+.mobile-bottom-scrim {
+  background: linear-gradient(
+    to top,
+    var(--bottom-scrim-strong) 0%,
+    var(--bottom-scrim-soft) 52%,
+    transparent 100%
+  );
+}
+
 /* Liquid Glass 悬浮胶囊按钮/标题 */
 .liquid-pill {
   background-color: var(--glass-surface);
@@ -342,8 +368,24 @@ html[data-modal-open='true'] [data-app-scroll] {
   backdrop-filter: blur(18px) saturate(165%);
 }
 
+/* Liquid Glass 底部悬浮胶囊导航栏 */
+.liquid-dock {
+  background-color: var(--glass-dock);
+  border: 1px solid var(--glass-dock-border);
+  box-shadow: var(--glass-dock-highlight), var(--glass-dock-shadow);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  backdrop-filter: blur(22px) saturate(180%);
+}
+
+.liquid-tab-active {
+  background-color: var(--glass-active-pill);
+  border: 1px solid var(--glass-active-border);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.1);
+}
+
 @media (prefers-reduced-transparency: reduce) {
-  .liquid-pill {
+  .liquid-pill,
+  .liquid-dock {
     background-color: var(--color-panel);
     -webkit-backdrop-filter: none;
     backdrop-filter: none;

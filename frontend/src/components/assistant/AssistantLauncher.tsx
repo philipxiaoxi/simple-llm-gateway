@@ -106,7 +106,7 @@ function DraggableLauncher({ storageKey, streaming, onOpen }: { storageKey: stri
   return (
     <div
       ref={boundsRef}
-      className="pointer-events-none fixed inset-x-4 top-[calc(var(--app-header)+var(--safe-top)+12px)] bottom-[calc(var(--app-tab)+env(safe-area-inset-bottom)+12px)] z-40 [--assistant-size:3.5rem] lg:inset-6"
+      className="pointer-events-none fixed inset-x-4 top-[calc(var(--app-header)+var(--safe-top)+12px)] bottom-[calc(var(--app-tab)+env(safe-area-inset-bottom)+14px)] z-40 [--assistant-size:3.125rem] lg:inset-6 lg:[--assistant-size:3.5rem]"
     >
       <Button
         type="button"
@@ -129,16 +129,16 @@ function DraggableLauncher({ storageKey, streaming, onOpen }: { storageKey: stri
           top: `calc(${placed.y * 100}% - var(--assistant-size) * ${placed.y})`,
         }}
         className={cn(
-          'group pointer-events-auto absolute h-[var(--assistant-size)] w-[var(--assistant-size)] touch-none select-none rounded-2xl border border-signal/35 bg-panel text-signal shadow-floating hover:border-signal/60 hover:bg-panel hover:shadow-glow-soft active:scale-100 md:h-[var(--assistant-size)] md:w-[var(--assistant-size)]',
+          'liquid-pill group pointer-events-auto absolute h-[var(--assistant-size)] w-[var(--assistant-size)] touch-none select-none rounded-full border-signal/35 text-signal hover:border-signal/60 hover:bg-transparent hover:shadow-glow-soft active:scale-95 md:h-[var(--assistant-size)] md:w-[var(--assistant-size)]',
           dragging ? 'cursor-grabbing ring-2 ring-signal/50' : 'cursor-grab',
         )}
       >
-        <span className="pointer-events-none absolute inset-0 rounded-2xl bg-signal/10 opacity-70 blur-md transition-opacity group-hover:opacity-100" aria-hidden="true" />
-        <span className="relative flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-signal/25 via-panel-2 to-info/15 shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]">
-          <Sparkles size={20} />
+        <span className="pointer-events-none absolute inset-0 rounded-full bg-signal/12 opacity-75 blur-md transition-opacity group-hover:opacity-100" aria-hidden="true" />
+        <span className="relative flex h-9 w-9 items-center justify-center rounded-full bg-gradient-to-br from-signal/25 via-transparent to-info/15 shadow-[inset_0_1px_0_rgba(255,255,255,0.16)] lg:h-10 lg:w-10">
+          <Sparkles size={19} />
         </span>
         {streaming ? (
-          <span className="absolute -right-0.5 -top-0.5 flex h-3.5 w-3.5">
+          <span className="absolute right-0 top-0 flex h-3.5 w-3.5">
             <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-signal opacity-60" />
             <span className="relative inline-flex h-3.5 w-3.5 rounded-full border-2 border-panel bg-signal" />
           </span>

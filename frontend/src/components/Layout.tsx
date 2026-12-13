@@ -13,6 +13,7 @@ import {
   Sun,
   X,
 } from 'lucide-react'
+import { motion, useReducedMotion } from 'motion/react'
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { api, clearToken, setToken } from '../lib/api'
@@ -429,6 +430,7 @@ export function Layout() {
   )
   const { theme, choose: chooseTheme } = useThemePreference()
   const isDesktop = useMediaQuery('(min-width: 768px)')
+  const reduceMotion = useReducedMotion()
   const [mobileScrolled, setMobileScrolled] = useState(false)
   const navigate = useNavigate()
   const queryClient = useQueryClient()
@@ -629,11 +631,11 @@ export function Layout() {
       </div>
 
       {/* 移动端 iOS 26 风格悬浮胶囊顶栏：底部柔和渐隐遮罩 + 独立玻璃胶囊，滚动后渐显当前页标题 */}
-      <header className="pointer-events-none fixed inset-x-0 top-0 z-30 pt-[calc(var(--safe-top)+0.375rem)] md:hidden">
+      <header className="pointer-events-none fixed inset-x-0 top-0 z-30 pt-[calc(var(--safe-top)+0.625rem)] md:hidden">
         <div
           aria-hidden="true"
           className={cn(
-            'mobile-top-scrim pointer-events-none absolute inset-x-0 top-0 h-[calc(var(--safe-top)+4.5rem)] transition-opacity duration-200 motion-reduce:transition-none',
+            'mobile-top-scrim pointer-events-none absolute inset-x-0 top-0 h-[calc(var(--safe-top)+4.75rem)] transition-opacity duration-200 motion-reduce:transition-none',
             mobileScrolled ? 'opacity-100' : 'opacity-85',
           )}
         />
@@ -956,7 +958,7 @@ export function Layout() {
       <main
         ref={mainRef}
         data-app-scroll
-        className="min-w-0 overflow-x-clip bg-ink px-4 pb-[calc(var(--app-tab)+env(safe-area-inset-bottom)+0.75rem)] pt-[calc(var(--app-header)+var(--safe-top)+0.5rem)] md:h-svh md:overflow-y-auto md:px-6 md:pb-6 md:pt-6 lg:px-8"
+        className="min-w-0 overflow-x-clip bg-ink px-4 pb-[calc(var(--app-tab)+env(safe-area-inset-bottom)+1rem)] pt-[calc(var(--app-header)+var(--safe-top)+0.75rem)] md:h-svh md:overflow-y-auto md:px-6 md:pb-6 md:pt-6 lg:px-8"
       >
         <PageContainer>
           {/* 按一级路径分组：/info 与 /info/:id 共用一次过渡，避免打开详情时重挂载瀑布流 */}
@@ -966,8 +968,16 @@ export function Layout() {
         </PageContainer>
       </main>
 
-      <nav className="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-panel/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md md:hidden">
-        <div className="flex h-14">
+      {/* 移动端 iOS 26 风格悬浮玻璃胶囊底栏：底部柔和渐隐 + 弹簧滑动选中气泡 */}
+      <nav
+        aria-label="底部导航"
+        className="pointer-events-none fixed inset-x-0 bottom-0 z-30 px-3 pb-[max(0.625rem,env(safe-area-inset-bottom))] pt-2 md:hidden"
+      >
+        <div
+          aria-hidden="true"
+          className="mobile-bottom-scrim pointer-events-none absolute inset-x-0 bottom-0 h-[calc(var(--app-tab)+env(safe-area-inset-bottom)+1rem)]"
+        />
+        <div className="liquid-dock pointer-events-auto relative mx-auto flex h-[3.625rem] max-w-md items-center gap-0.5 rounded-full p-1">
           {tabLinks.map((link) => {
             const active = isPathActive(link.to, location.pathname)
             return (
@@ -977,12 +987,20 @@ export function Layout() {
                 end={link.to === '/'}
                 onClick={() => setOpen(false)}
                 className={cn(
-                  'flex min-h-11 flex-1 flex-col items-center justify-center gap-0.5 text-xs leading-none',
-                  active ? 'text-signal' : 'text-mist',
+                  'relative flex h-full min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-full px-1 text-[11px] font-medium leading-none transition-colors active:scale-95 motion-reduce:transition-none',
+                  active ? 'text-signal' : 'text-mist hover:text-paper',
                 )}
               >
-                <link.icon size={18} aria-hidden="true" />
-                {link.label}
+                {active ? (
+                  <motion.span
+                    layoutId={reduceMotion ? undefined : 'mobile-tab-pill'}
+                    transition={{ type: 'spring', stiffness: 460, damping: 34, mass: 0.7 }}
+                    className="liquid-tab-active pointer-events-none absolute inset-0 rounded-full"
+                    aria-hidden="true"
+                  />
+                ) : null}
+                <link.icon size={18} className="relative z-10 shrink-0" aria-hidden="true" />
+                <span className="relative z-10 max-w-full truncate">{link.label}</span>
               </NavLink>
             )
           })}
