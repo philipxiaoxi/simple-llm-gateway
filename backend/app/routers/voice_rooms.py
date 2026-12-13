@@ -29,6 +29,7 @@ from app.db import get_db, get_session_factory
 from app.deps import get_current_admin
 from app.models import UpstreamAccount, VoiceClient, VoiceEvent, VoiceRoom, VoiceSegment, VoiceSession
 from app.services.key_models import is_account_available
+from app.providers import is_quota_only
 from app.services.model_caps import first_model_id
 from app.services.voice_hub import ROLE_DESKTOP, ROLE_PHONE, VoiceConnection, voice_hub
 from app.services.voice_polish import MODE_ERROR_FIX, MODE_OFF, VALID_MODES, polish_text
@@ -600,6 +601,8 @@ def polish_accounts(db: Session = Depends(get_db)) -> dict[str, Any]:
     rows = db.scalars(select(UpstreamAccount).order_by(UpstreamAccount.id)).all()
     items = []
     for account in rows:
+        if is_quota_only(account.provider):
+            continue
         models: list[str] = []
         raw = account.models_json
         if raw:

@@ -10,7 +10,7 @@ import litellm
 from app.clock import utcnow
 from app.config import get_settings
 from app.models import UpstreamAccount
-from app.services.credentials import get_upstream_credential, require_upstream_credential
+from app.services.credentials import CredentialError, get_upstream_credential, require_upstream_credential
 from app.services.header_spoof import spoof_headers
 from app.services.model_caps import (
     dump_model_records,
@@ -21,6 +21,7 @@ from app.services.model_caps import (
 )
 
 GENERIC_QUOTA_UNSUPPORTED = "通用供应商不支持查询余额"
+QUOTA_ONLY_MESSAGE = "该上游账号仅支持查看额度，不提供模型服务"
 
 
 def quota_http_timeout() -> httpx.Timeout:
@@ -67,6 +68,7 @@ class Provider:
     default_base_url: str
     default_models: list[str] = []
     upstream_protocol: str = "openai"
+    quota_only: bool = False
     # 上游没有 Responses 桥接能力时置 True：/v1/responses 请求先落到 Chat 协议再转回去
     responses_via_chat: bool = False
 
@@ -115,6 +117,8 @@ class Provider:
         extra: dict[str, Any],
         api_key: str,
     ) -> Any:
+        if self.quota_only:
+            raise CredentialError(QUOTA_ONLY_MESSAGE)
         settings = get_settings()
         return await litellm.acompletion(
             model=f"openai/{model}",
@@ -137,6 +141,8 @@ class Provider:
         extra: dict[str, Any],
         api_key: str,
     ) -> Any:
+        if self.quota_only:
+            raise CredentialError(QUOTA_ONLY_MESSAGE)
         settings = get_settings()
         return await litellm.aresponses(
             model=f"openai/{model}",
@@ -176,6 +182,8 @@ class Provider:
         return None
 
     async def prepare_credential(self, account: UpstreamAccount, db: Any) -> str:
+        if self.quota_only:
+            raise CredentialError(QUOTA_ONLY_MESSAGE)
         if account.source == "agent":
             return "agent-managed"
         return require_upstream_credential(account)
@@ -190,6 +198,8 @@ class Provider:
         return urls
 
     async def probe(self, account: UpstreamAccount) -> dict[str, Any]:
+        if self.quota_only:
+            return {"ok": False, "message": QUOTA_ONLY_MESSAGE}
         token = "agent-managed" if account.source == "agent" else get_upstream_credential(account)
         headers = self.outbound_headers(account, token or "")
         last_error = "未发起请求"
@@ -222,6 +232,8 @@ class Provider:
         return {"ok": False, "latency_ms": latency, "message": last_error}
 
     async def list_models(self, account: UpstreamAccount) -> dict[str, Any]:
+        if self.quota_only:
+            return {"ok": False, "models": [], "message": QUOTA_ONLY_MESSAGE}
         token = "agent-managed" if account.source == "agent" else get_upstream_credential(account, allow_expired=True)
         headers = self.outbound_headers(account, token or "")
         last_error = "未发起请求"

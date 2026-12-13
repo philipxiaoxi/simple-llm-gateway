@@ -21,7 +21,8 @@
 ## ✨ 功能特性
 
 - **双协议网关**: 同时提供 OpenAI 与 Anthropic 接口，一份 Key 两种填法
-- **多上游账号**: OpenCode Go、Grok（xAI OAuth）、DeepSeek、智谱（GLM 按量计费，支持额度查询）、Antigravity（Google AI Pro，自用试验，见 [`docs/antigravity-oauth.md`](docs/antigravity-oauth.md)），以及通用 OpenAI / 官方 Anthropic
+- **多上游账号**: OpenCode Go、Grok（xAI OAuth）、DeepSeek、智谱（GLM 按量计费，支持额度查询），以及通用 OpenAI / 官方 Anthropic
+- **Google AI Pro / Ultra 额度**: Antigravity 账号仅供后台读取和展示额度，不能绑定网关 API Key 或用于模型调用。已有绑定不再参与路由，其他已绑定上游仍可用。见 [授权与额度说明](docs/antigravity-oauth.md)。
 - **管理后台**: 探测上游是否可用、查询额度、拉取模型列表
 - **一键导入**: 分享页按 Key 查询归属，支持 CC Switch 导入
 - **网关代理**: 可将受限网络中的固定上游地址安全地反向接入 Gateway
@@ -418,8 +419,8 @@ llm-gateway/
 | [generation-providers.md](docs/generation-providers.md) | 图片 / 视频生成供应商适配约定与模板 |
 | [external-mcp/quickstart.md](docs/external-mcp/quickstart.md) | 外部服务主动注册为 MCP 能力 |
 | [external-mcp-services.md](docs/external-mcp-services.md) | 外部 MCP 服务注册规范 |
-| [antigravity-oauth.md](docs/antigravity-oauth.md) | Antigravity（Google AI Pro）OAuth 凭据取法 |
-| [antigravity-ops-runbook.md](docs/antigravity-ops-runbook.md) | Antigravity 运维手册 |
+| [antigravity-oauth.md](docs/antigravity-oauth.md) | Google AI Pro / Ultra 授权与额度查询 |
+| [antigravity-ops-runbook.md](docs/antigravity-ops-runbook.md) | Google AI Pro / Ultra 额度排查 |
 | [dashboard-charts.md](docs/dashboard-charts.md) | 概览图表设计与落库刷新 |
 | [perf/README.md](docs/perf/README.md) | 性能基线与压测数据 |
 | [github-push-runbook.md](docs/github-push-runbook.md) | 推送本仓库的操作手册 |

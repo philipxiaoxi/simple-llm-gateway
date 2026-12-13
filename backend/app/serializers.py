@@ -6,6 +6,7 @@ from typing import Any
 from app.config import get_settings
 from app.crypto import decrypt_secret
 from app.models import ApiKey, RequestLog, UpstreamAccount
+from app.providers import is_quota_only
 from app.schemas import (
     AccountOut,
     KeyBoundAccountOut,
@@ -30,7 +31,8 @@ def account_to_out(account: UpstreamAccount, reveal: bool = False) -> AccountOut
             quota = json.loads(account.quota_json)
         except json.JSONDecodeError:
             quota = account.quota_json
-    models = [serialize_record(record) for record in parse_model_records(account.models_json)]
+    quota_only = is_quota_only(account.provider)
+    models = [] if quota_only else [serialize_record(record) for record in parse_model_records(account.models_json)]
     has_credential = account.source == "agent" or bool(account.api_key_encrypted) or (
         account.oauth_token is not None and bool(account.oauth_token.access_token_encrypted)
     )
@@ -38,6 +40,7 @@ def account_to_out(account: UpstreamAccount, reveal: bool = False) -> AccountOut
         id=account.id,
         name=account.name,
         provider=account.provider,
+        quota_only=quota_only,
         source=account.source,
         agent_route_id=account.agent_route_id,
         auth_type=account.auth_type,
@@ -47,14 +50,14 @@ def account_to_out(account: UpstreamAccount, reveal: bool = False) -> AccountOut
         risk_level=account.risk_level,
         has_credential=has_credential,
         api_key=api_key,
-        last_probe_ok=account.last_probe_ok,
-        last_probe_latency_ms=account.last_probe_latency_ms,
-        last_probe_message=account.last_probe_message,
-        last_probe_at=account.last_probe_at,
+        last_probe_ok=None if quota_only else account.last_probe_ok,
+        last_probe_latency_ms=None if quota_only else account.last_probe_latency_ms,
+        last_probe_message=None if quota_only else account.last_probe_message,
+        last_probe_at=None if quota_only else account.last_probe_at,
         quota=quota,
         quota_updated_at=account.quota_updated_at,
         models=models,
-        models_updated_at=account.models_updated_at,
+        models_updated_at=None if quota_only else account.models_updated_at,
         model_prefix=account.model_prefix,
         header_spoof=account.header_spoof,
         oauth_expires_at=account.oauth_token.expires_at if account.oauth_token else None,

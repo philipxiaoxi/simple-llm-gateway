@@ -7,6 +7,8 @@ from sqlalchemy.orm import Session
 from app.db import get_db
 from app.deps import extract_raw_api_key, resolve_api_key
 from app.errors import protocol_error
+from app.providers import is_quota_only
+from app.providers.base import QUOTA_ONLY_MESSAGE
 from app.services.bridge import prepare_credential
 from app.services.credentials import CredentialError
 from app.services.key_models import (
@@ -39,6 +41,8 @@ async def _authenticate(
         account = api_key.account
         if account is None:
             return None, protocol_error(protocol, 403, "绑定的上游账号不存在", "permission_error")
+        if is_quota_only(account.provider):
+            return None, protocol_error(protocol, 403, QUOTA_ONLY_MESSAGE, "permission_error")
         if account.status == "disabled":
             return None, protocol_error(protocol, 403, "绑定的上游账号已停用，请联系管理员启用", "permission_error")
         return None, protocol_error(protocol, 403, f"绑定的上游账号当前不可用（状态：{account.status}）", "permission_error")

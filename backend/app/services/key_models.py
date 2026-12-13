@@ -8,6 +8,8 @@ from sqlalchemy.orm import Session
 
 from app.clock import utcnow
 from app.models import ApiKey, ApiKeyAccount, ModelAlias, UpstreamAccount
+from app.providers import is_quota_only
+from app.providers.base import QUOTA_ONLY_MESSAGE
 from app.services.gateway_rate_limit import invalidate_gateway_key
 from app.services.model_caps import ModelRecord, parse_model_records, serialize_record
 
@@ -99,7 +101,7 @@ def active_bound_accounts(api_key: ApiKey) -> list[UpstreamAccount]:
 
 
 def is_account_available(account: UpstreamAccount) -> bool:
-    if account.status != "active":
+    if account.status != "active" or is_quota_only(account.provider):
         return False
     if getattr(account, "source", None) == "agent" and account.agent_route_id:
         from app.services.local_agent_relay import local_agent_relay
@@ -286,6 +288,8 @@ def replace_key_accounts(db: Session, item: ApiKey, account_ids: list[int]) -> l
         account = db.get(UpstreamAccount, account_id)
         if account is None:
             raise ValueError("上游账号不存在")
+        if is_quota_only(account.provider):
+            raise ValueError(QUOTA_ONLY_MESSAGE)
         accounts.append(account)
     item.account_links.clear()
     db.flush()

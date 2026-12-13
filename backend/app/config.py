@@ -81,7 +81,7 @@ class Settings(BaseSettings):
     xai_oauth_token_url: str = "https://auth.x.ai/oauth2/token"
     xai_oauth_redirect_uri: str = "http://127.0.0.1:56121/callback"
     xai_oauth_scope: str = "openid profile email offline_access grok-cli:access api:access"
-    # ---- Google / Antigravity OAuth（把 AI Pro / Ultra 订阅额度接进网关）----
+    # ---- Google / Antigravity OAuth（仅后台额度查询）----
     # Antigravity 桌面客户端的 OAuth 凭据不随仓库分发，必须用环境变量注入；
     # 取值方式见 docs/antigravity-oauth.md（上游改版时也要跟着换）。
     gemini_oauth_client_id: str = ""

@@ -638,7 +638,7 @@ function AiClassificationDialog({ onClose }: { onClose: () => void }) {
     }
   }
 
-  const availableAccounts = accounts.filter((item) => item.status === 'active' && item.source !== 'agent')
+  const availableAccounts = accounts.filter((item) => item.status === 'active' && item.source !== 'agent' && !item.quota_only)
   const selectedAccount = availableAccounts.find((item) => item.id === Number(accountId))
   const selectedReportAccount = availableAccounts.find((item) => item.id === Number(reportAccountId))
 

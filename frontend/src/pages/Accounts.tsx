@@ -1305,13 +1305,13 @@ export function AccountsPage() {
         icon: ListTree,
         onSelect: () => navigate(`/accounts/${account.id}`),
       },
-      ...(canProbe
+      ...(canProbe && !account.quota_only
         ? [{ key: 'probe', label: '探测', icon: Activity, onSelect: () => void runProbe(account.id) }]
         : []),
       ...(canQuota && providers.find((item) => item.id === account.provider)?.supports_quota !== false
         ? [{ key: 'quota', label: '刷新额度', icon: Coins, onSelect: () => void runQuota(account.id) }]
         : []),
-      ...(includeModels && canModels
+      ...(includeModels && canModels && !account.quota_only
         ? [{ key: 'models', label: '获取模型', icon: ListTree, onSelect: () => void runModels(account.id) }]
         : []),
       ...(account.auth_type === 'oauth' && canUpdate
@@ -1851,32 +1851,36 @@ function AccountDetailPage({
                 </Card>
               ) : null}
 
-              <Card className="space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="min-w-0 text-xs uppercase tracking-[0.16em] text-mist">
-                    模型
-                    {account.models?.length ? ` · ${account.models.length} 个` : ''}
-                    {account.models_updated_at ? ` · ${formatTime(account.models_updated_at)}` : ''}
+              {account.quota_only ? (
+                <Card className="text-sm text-mist">此账号仅用于查询和展示额度。</Card>
+              ) : (
+                <Card className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0 text-xs uppercase tracking-[0.16em] text-mist">
+                      模型
+                      {account.models?.length ? ` · ${account.models.length} 个` : ''}
+                      {account.models_updated_at ? ` · ${formatTime(account.models_updated_at)}` : ''}
+                    </div>
+                    <Can code="accounts:models_manage">
+                      <Button type="button" variant="line" size="sm" onClick={onAddModel}>
+                        添加模型
+                      </Button>
+                    </Can>
                   </div>
-                  <Can code="accounts:models_manage">
-                    <Button type="button" variant="line" size="sm" onClick={onAddModel}>
-                      添加模型
-                    </Button>
-                  </Can>
-                </div>
-                {account.models?.length ? (
-                  <ModelList
-                    models={account.models}
-                    expanded={expanded}
-                    twoColumn
-                    onToggle={onToggleModels}
-                    onEdit={onEditModel}
-                    onToggleEnabled={onToggleModel}
-                  />
-                ) : (
-                  <div className="text-sm text-mist">还没有模型，点「获取模型」从上游拉取并入库。</div>
-                )}
-              </Card>
+                  {account.models?.length ? (
+                    <ModelList
+                      models={account.models}
+                      expanded={expanded}
+                      twoColumn
+                      onToggle={onToggleModels}
+                      onEdit={onEditModel}
+                      onToggleEnabled={onToggleModel}
+                    />
+                  ) : (
+                    <div className="text-sm text-mist">还没有模型，点「获取模型」从上游拉取并入库。</div>
+                  )}
+                </Card>
+              )}
             </div>
 
             <div className="min-w-0 space-y-4">

@@ -17,7 +17,8 @@ from app.clock import utcnow
 from app.db import get_db
 from app.deps import get_current_admin
 from app.models import Admin, BenchmarkResult, BenchmarkRun, UpstreamAccount
-from app.providers import get_provider
+from app.providers import get_provider, is_quota_only
+from app.providers.base import QUOTA_ONLY_MESSAGE
 from app.services.benchmark import (
     chunk_to_dict,
     compute_tokens_per_second,
@@ -64,6 +65,8 @@ async def benchmark(payload: BenchmarkRequest, db: Session = Depends(get_db), _:
     )
     if account is None:
         raise HTTPException(status_code=404, detail="账号不存在")
+    if is_quota_only(account.provider):
+        raise HTTPException(status_code=403, detail=QUOTA_ONLY_MESSAGE)
     if account.status != "active":
         raise HTTPException(status_code=400, detail="账号已停用")
 
@@ -188,7 +191,7 @@ def _valid_leaderboard_rows(db: Session, rows: list[Any]) -> list[Any]:
     valid: list[Any] = []
     for row in rows:
         account = accounts.get(row.account_id)
-        if account is None:
+        if account is None or is_quota_only(account.provider):
             continue
         if row.account_id not in catalogs:
             catalogs[row.account_id] = {record.id for record in parse_model_records(account.models_json)}

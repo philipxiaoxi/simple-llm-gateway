@@ -34,6 +34,11 @@ def get_upstream_credential(account: UpstreamAccount, allow_expired: bool = Fals
 
 
 def require_upstream_credential(account: UpstreamAccount) -> str:
+    from app.providers import is_quota_only
+    from app.providers.base import QUOTA_ONLY_MESSAGE
+
+    if is_quota_only(account.provider):
+        raise CredentialError(QUOTA_ONLY_MESSAGE)
     if account.status != "active":
         raise CredentialError("绑定的上游账号已停用", 403)
     credential = get_upstream_credential(account, allow_expired=True)

@@ -300,6 +300,7 @@ class OauthCallbackComplete(BaseModel):
 
 
 class AccountOut(BaseModel):
+    quota_only: bool = False
     id: int
     name: str
     provider: str

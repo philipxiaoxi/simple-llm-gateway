@@ -28,6 +28,7 @@ class FakeAccount:
     ) -> None:
         self.id = account_id
         self.name = name
+        self.provider = "deepseek"
         self.status = status
         self.models_json = json.dumps(models) if models is not None else None
         self.model_prefix = prefix

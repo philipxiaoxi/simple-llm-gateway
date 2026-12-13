@@ -20,6 +20,11 @@ def find_provider(provider_id: str) -> Provider | None:
     return _REGISTRY.get(provider_id)
 
 
+def is_quota_only(provider_id: str) -> bool:
+    provider = find_provider(provider_id)
+    return provider is not None and provider.quota_only
+
+
 def get_provider(provider_id: str) -> Provider:
     provider = find_provider(provider_id)
     if provider is None:

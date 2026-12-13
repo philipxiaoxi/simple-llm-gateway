@@ -575,7 +575,9 @@ export function KeysPage() {
         .filter((agent: GatewayAgent) => agent.status === 'online')
         .flatMap((agent: GatewayAgent) => agent.routes.map((route) => route.id)),
     )
-    return accounts.filter((account) => account.source !== 'agent' || onlineRouteIds.has(account.agent_route_id ?? ''))
+    return accounts.filter((account) => !account.quota_only && (
+      account.source !== 'agent' || onlineRouteIds.has(account.agent_route_id ?? '')
+    ))
   }, [accounts, agentData])
 
   async function copyKey(id: number) {
@@ -1061,12 +1063,12 @@ export function KeysPage() {
         <KeyEditDialog
           keyId={editDialog.keyId}
           initialName={editDialog.name}
-          initialAccountIds={editDialog.accountIds}
+          initialAccountIds={editDialog.accountIds.filter((id) => !accounts.find((account) => account.id === id)?.quota_only)}
           initialRpm={editDialog.rpm}
           initialConcurrency={editDialog.concurrency}
           initialLogContentEnabled={editDialog.logContentEnabled}
           accounts={accounts.filter(
-            (account) => availableAccounts.includes(account) || editDialog.accountIds.includes(account.id),
+            (account) => !account.quota_only && (availableAccounts.includes(account) || editDialog.accountIds.includes(account.id)),
           )}
           onClose={() => setEditDialog(null)}
           onSaved={() => {

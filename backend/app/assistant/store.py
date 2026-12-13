@@ -18,7 +18,7 @@ from app.models import (
     AssistantSettings,
     UpstreamAccount,
 )
-from app.providers import get_provider
+from app.providers import get_provider, is_quota_only
 from app.services.credentials import get_upstream_credential
 from app.services.model_caps import parse_model_records
 
@@ -72,6 +72,8 @@ def settings_row(db: Session, *, create: bool = True) -> AssistantSettings | Non
 
 
 def _credential_ready(account: UpstreamAccount) -> bool:
+    if is_quota_only(account.provider):
+        return False
     try:
         return bool(get_upstream_credential(account, allow_expired=True))
     except Exception:  # noqa: BLE001
@@ -97,6 +99,8 @@ def model_options(db: Session) -> list[dict[str, Any]]:
     ).all()
     result: list[dict[str, Any]] = []
     for account in accounts:
+        if is_quota_only(account.provider):
+            continue
         models = _account_models(account)
         result.append(
             {

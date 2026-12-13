@@ -44,7 +44,7 @@ export function InfoAiSettingsDialog({ open, onClose }: { open: boolean; onClose
     if (open && settings.data) setForm(fromSettings(settings.data))
   }, [open, settings.data])
 
-  const accountList = accounts.data ?? []
+  const accountList = (accounts.data ?? []).filter((account) => !account.quota_only)
   const selectedAccount = accountList.find((item) => String(item.id) === form?.account_id)
   const modelOptions = (selectedAccount?.models ?? []).filter((item) => item.enabled !== false)
 

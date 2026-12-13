@@ -1,15 +1,4 @@
-"""Google（Antigravity / Cloud Code Assist）OAuth 与内部接口封装。
-
-协议细节参考 AIClient2API 的 `decode/antigravity/接口手册.md` 与
-`src/providers/gemini/antigravity-core.js` 的实测结论：
-
-- 只有 `Content-Type` 与 `User-Agent` 两个业务头，鉴权靠 Bearer token；
-- UA 必须是 `antigravity/cli/<ver> (aidev_client; os_type=...; arch=...; cl=...; auth_method=consumer)`；
-- 主通道 `v1internal:streamGenerateContent?alt=sse`，非流式对 Claude / gemini-3-pro 也要走流式再合并；
-- 项目缺失时要走 `onboardUser` 长任务。
-
-仅供自用账号接入；上游改版时优先动这里。
-"""
+"""Google Antigravity 账号授权、续期与只读额度查询。"""
 
 from __future__ import annotations
 
@@ -35,8 +24,6 @@ from app.models import OAuthState, OAuthToken, UpstreamAccount
 OAUTH_STATE_TTL = timedelta(minutes=20)
 PROJECT_CACHE_TTL_SECONDS = 6 * 3600
 REFRESH_SOON_SECONDS = 20 * 60
-ONBOARD_POLL_SECONDS = 2.0
-ONBOARD_MAX_POLLS = 30
 
 PROVIDER_ID = "antigravity"
 
@@ -388,64 +375,6 @@ def parse_project(payload: Any) -> str | None:
     return None
 
 
-def parse_tier(payload: Any) -> str | None:
-    if not isinstance(payload, dict):
-        return None
-    paid = payload.get("paidTier") if isinstance(payload.get("paidTier"), dict) else {}
-    current = payload.get("currentTier") if isinstance(payload.get("currentTier"), dict) else {}
-    for tier in (paid, current):
-        name = tier.get("name") or tier.get("id")
-        if isinstance(name, str) and name.strip():
-            return name.strip()
-    return None
-
-
-def default_tier_id(payload: Any) -> str | None:
-    if not isinstance(payload, dict):
-        return None
-    allowed = payload.get("allowedTiers")
-    if isinstance(allowed, list):
-        for tier in allowed:
-            if isinstance(tier, dict) and tier.get("isDefault") and tier.get("id"):
-                return str(tier["id"])
-        for tier in allowed:
-            if isinstance(tier, dict) and tier.get("id"):
-                return str(tier["id"])
-    current = payload.get("currentTier")
-    if isinstance(current, dict) and current.get("id"):
-        return str(current["id"])
-    return None
-
-
-async def onboard_user(token: str, base_url: str, tier_id: str, *, client: httpx.AsyncClient) -> str | None:
-    """没有项目时走开通长任务；成功返回项目 id。"""
-    body = {"tierId": tier_id, "metadata": _metadata()}
-    payload: dict[str, Any] = {}
-    for _ in range(ONBOARD_MAX_POLLS):
-        response = await client.post(
-            endpoint(base_url, "/v1internal:onboardUser"),
-            headers=cli_headers(token),
-            json=body,
-        )
-        if response.status_code >= 400:
-            raise ValueError(f"onboardUser 失败：{response.status_code} {response.text[:300]}")
-        payload = response.json() if response.text else {}
-        if not isinstance(payload, dict):
-            payload = {}
-        if payload.get("error"):
-            raise ValueError(f"onboardUser 返回错误：{payload['error']}")
-        if payload.get("done"):
-            return parse_project(payload)
-        await _sleep(ONBOARD_POLL_SECONDS)
-    raise ValueError("onboardUser 超时，请稍后在后台重试「探测」")
-
-
-async def _sleep(seconds: float) -> None:
-    import asyncio
-
-    await asyncio.sleep(seconds)
-
-
 def cached_project(account_id: int) -> str | None:
     entry = _project_cache.get(account_id)
     if entry is None:
@@ -461,34 +390,19 @@ def remember_project(account_id: int, project: str) -> None:
     _project_cache[account_id] = (time.monotonic() + PROJECT_CACHE_TTL_SECONDS, project)
 
 
-def forget_project(account_id: int) -> None:
-    _project_cache.pop(account_id, None)
-
-
 async def resolve_project(
     account: UpstreamAccount,
     token: str,
     base_url: str,
-    *,
-    allow_onboard: bool = False,
 ) -> str | None:
-    """取项目 id：缓存 → loadCodeAssist → 可选 onboardUser。"""
+    """读取已开通的项目，不创建新项目。"""
     cached = cached_project(account.id)
     if cached:
         return cached
     timeout = httpx.Timeout(get_settings().quota_timeout_seconds, connect=min(5.0, get_settings().quota_timeout_seconds))
     async with httpx.AsyncClient(timeout=timeout) as client:
         payload = await load_code_assist(token, base_url, client=client)
-        project = parse_project(payload)
-        if project:
-            remember_project(account.id, project)
-            return project
-        if not allow_onboard:
-            return None
-        tier_id = default_tier_id(payload)
-        if not tier_id:
-            raise ValueError("loadCodeAssist 没有返回可开通档位，账号可能不满足条件")
-        project = await onboard_user(token, base_url, tier_id, client=client)
+    project = parse_project(payload)
     if project:
         remember_project(account.id, project)
     return project
@@ -523,48 +437,6 @@ async def fetch_quota_summary(token: str, project: str, base_url: str) -> dict[s
         raise ValueError(f"retrieveUserQuotaSummary 失败：{response.status_code} {response.text[:300]}")
     payload = response.json()
     return payload if isinstance(payload, dict) else {}
-
-
-def parse_available_models(payload: Any) -> list[dict[str, Any]]:
-    """把 fetchAvailableModels 的响应整理成 [{id, entry}]，兼容对象/数组两种形态。"""
-    raw: Any = payload.get("models") if isinstance(payload, dict) else None
-    if isinstance(raw, dict):
-        pairs = list(raw.items())
-    elif isinstance(raw, list):
-        pairs = [
-            (str(item.get("id") or item.get("name") or ""), item)
-            for item in raw
-            if isinstance(item, dict)
-        ]
-    else:
-        return []
-    entries: list[dict[str, Any]] = []
-    for model_id, meta in pairs:
-        model_id = str(model_id or "").strip()
-        if model_id.startswith("models/"):
-            model_id = model_id[len("models/") :]
-        # 上游模型表里混着 chat_*/tab_* 之类的内部条目，只保留公开模型
-        if not model_id or not re.match(r"^(gemini-|claude-|gpt-)", model_id, re.IGNORECASE):
-            continue
-        info = meta if isinstance(meta, dict) else {}
-        if info.get("disabled"):
-            continue
-        entry: dict[str, Any] = {"id": model_id}
-        context = info.get("maxTokens") or info.get("max_tokens")
-        output = info.get("maxOutputTokens") or info.get("max_output_tokens")
-        if isinstance(context, int | float):
-            entry["context_window"] = int(context)
-        if isinstance(output, int | float):
-            entry["max_output_tokens"] = int(output)
-        if info.get("supportsImages") or info.get("supports_images"):
-            entry["modalities"] = {"input": ["text", "image"], "output": ["text"]}
-        if info.get("displayName") or info.get("display_name"):
-            entry["display_name"] = str(info.get("displayName") or info.get("display_name"))
-        if info.get("supportsThinking") or info.get("supports_thinking"):
-            entry["reasoning"] = True
-        entries.append({"id": model_id, "entry": entry})
-    entries.sort(key=lambda item: item["id"])
-    return entries
 
 
 def parse_quota_windows(payload: Any) -> list[dict[str, Any]]:
@@ -715,61 +587,3 @@ def parse_model_quota(payload: Any) -> tuple[float | None, str | None]:
         if isinstance(reset, str) and reset:
             resets.append(reset)
     return (min(fractions) if fractions else None, min(resets) if resets else None)
-
-
-def upstream_error(payload: Any) -> tuple[int, str, str | None]:
-    """从 google.rpc.Status 错误体里取出 (http 状态, 可读信息, 额度恢复时间)。"""
-    body = payload if isinstance(payload, dict) else {}
-    error = body.get("error")
-    if not isinstance(error, dict):
-        inner = body.get("response")
-        error = inner.get("error") if isinstance(inner, dict) else None
-    if not isinstance(error, dict):
-        return 502, "上游返回了无法识别的错误结构", None
-    status = error.get("code")
-    http_status = int(status) if isinstance(status, int) and 400 <= status <= 599 else 502
-    message = str(error.get("message") or error.get("status") or "上游返回错误")
-    details = error.get("details")
-    reset_at: str | None = None
-    if isinstance(details, list):
-        for detail in details:
-            if not isinstance(detail, dict):
-                continue
-            metadata = detail.get("metadata")
-            if isinstance(metadata, dict):
-                stamp = metadata.get("quotaResetTimeStamp") or metadata.get("quotaResetTime")
-                if isinstance(stamp, str) and stamp:
-                    reset_at = stamp
-                delay = metadata.get("quotaResetDelay")
-                if not reset_at and isinstance(delay, str) and delay:
-                    reset_at = f"{delay} 后"
-            reason = detail.get("reason")
-            if isinstance(reason, str) and reason and reason not in message:
-                message = f"{message}（{reason}）"
-    return http_status, message, reset_at
-
-
-def is_tos_violation(payload: Any) -> bool:
-    body = payload if isinstance(payload, dict) else {}
-    error = body.get("error")
-    if not isinstance(error, dict):
-        return False
-    if error.get("reason") == "TOS_VIOLATION" or error.get("status") == "TOS_VIOLATION":
-        return True
-    details = error.get("details")
-    if isinstance(details, list):
-        return any(isinstance(detail, dict) and detail.get("reason") == "TOS_VIOLATION" for detail in details)
-    return False
-
-
-def prompt_block_reason(payload: Any) -> str | None:
-    body = payload.get("response") if isinstance(payload, dict) and isinstance(payload.get("response"), dict) else payload
-    if not isinstance(body, dict):
-        return None
-    feedback = body.get("promptFeedback")
-    if not isinstance(feedback, dict):
-        return None
-    reason = feedback.get("blockReason")
-    if isinstance(reason, str) and reason and reason != "BLOCK_REASON_UNSPECIFIED":
-        return str(feedback.get("blockReasonMessage") or reason)
-    return None

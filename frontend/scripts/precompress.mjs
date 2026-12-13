@@ -10,8 +10,9 @@
 import { brotliCompressSync, gzipSync, constants } from 'node:zlib'
 import { readdirSync, readFileSync, statSync, writeFileSync, utimesSync } from 'node:fs'
 import { join, extname } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-const DIST = new URL('../dist/', import.meta.url).pathname
+const DIST = fileURLToPath(new URL('../dist/', import.meta.url))
 const TARGET_DIRS = ['assets']
 const TARGET_EXT = new Set(['.js', '.css', '.html', '.svg', '.json', '.webmanifest'])
 const MIN_BYTES = 1024

@@ -174,6 +174,7 @@ export type ModelCaps = {
 }
 
 export type Account = {
+  quota_only?: boolean
   id: number
   name: string
   provider: string

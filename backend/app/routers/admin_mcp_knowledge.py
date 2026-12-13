@@ -25,6 +25,7 @@ from app.schemas import (
 from app.services import knowledge as knowledge_service
 from app.services import knowledge_jobs
 from app.services.key_models import is_account_available
+from app.providers import is_quota_only
 from app.services.knowledge import Access, KnowledgeError
 from app.services.model_caps import first_model_id, parse_model_records
 
@@ -66,6 +67,8 @@ def list_embedding_accounts(db: Session = Depends(get_db)):
     rows = db.scalars(select(UpstreamAccount).order_by(UpstreamAccount.id)).all()
     items: list[KnowledgeEmbeddingAccountOut] = []
     for account in rows:
+        if is_quota_only(account.provider):
+            continue
         models = [record.id for record in parse_model_records(account.models_json) if record.enabled]
         if not models and account.models_json:
             with contextlib.suppress(Exception):
