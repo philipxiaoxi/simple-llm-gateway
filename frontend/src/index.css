@@ -133,6 +133,14 @@
   --shadow-hover: 0 8px 30px rgb(0 0 0 / 0.35);
   --shadow-glow: 0 0 0 1px rgb(200 245 66 / 0.25);
   --shadow-glow-soft: 0 0 30px -8px rgb(200 245 66 / 0.5);
+
+  /* iOS 26 风格悬浮玻璃胶囊与顶部渐隐遮罩（深浅主题各自独立取值） */
+  --glass-surface: rgb(24 29 39 / 0.76);
+  --glass-border: rgb(255 255 255 / 0.13);
+  --glass-highlight: inset 0 1px 0 rgb(255 255 255 / 0.11);
+  --glass-shadow: 0 8px 24px rgb(0 0 0 / 0.36);
+  --top-scrim-mid: rgb(11 13 17 / 0.78);
+  --top-scrim-soft: rgb(11 13 17 / 0.32);
 }
 
 /* 阴影工具类：显式引用 CSS 变量，主题切换后才能生效（@theme 里的 shadow 令牌会被内联） */
@@ -207,6 +215,13 @@ html[data-theme='light'] {
   --app-glow-b: rgb(3 105 161 / 0.05);
   --scroll-thumb: #cbd5e1;
   --scroll-thumb-hover: #94a3b8;
+
+  --glass-surface: rgb(255 255 255 / 0.78);
+  --glass-border: rgb(15 23 42 / 0.1);
+  --glass-highlight: inset 0 1px 0 rgb(255 255 255 / 0.85);
+  --glass-shadow: 0 6px 20px rgb(15 23 42 / 0.1);
+  --top-scrim-mid: rgb(238 242 248 / 0.82);
+  --top-scrim-soft: rgb(238 242 248 / 0.34);
 }
 
 [data-density="compact"] {
@@ -288,6 +303,50 @@ html[data-modal-open='true'] [data-app-scroll] {
 @media (display-mode: standalone), (display-mode: fullscreen), (display-mode: minimal-ui) {
   :root {
     --safe-top: env(safe-area-inset-top);
+  }
+
+  /* 抑制 iOS 26 WebKit 在 PWA 独立模式顶部叠加的系统 Scroll Pocket 模糊罩，
+     避免把悬浮顶栏按钮和标题一起糊掉；高度需 >10px，靠 background-clip: text 保持不可见。 */
+  .ios-top-blur-fix {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 11px;
+    z-index: 2147483647;
+    pointer-events: none;
+    background-color: var(--color-ink);
+    -webkit-background-clip: text;
+    background-clip: text;
+  }
+}
+
+/* 移动端顶部柔和渐隐遮罩：保证状态栏与悬浮胶囊下方的文字可读，不出现生硬横条边界 */
+.mobile-top-scrim {
+  background: linear-gradient(
+    to bottom,
+    var(--color-ink) 0%,
+    var(--color-ink) calc(var(--safe-top) + 6px),
+    var(--top-scrim-mid) calc(var(--safe-top) + 26px),
+    var(--top-scrim-soft) calc(var(--safe-top) + 46px),
+    transparent 100%
+  );
+}
+
+/* Liquid Glass 悬浮胶囊按钮/标题 */
+.liquid-pill {
+  background-color: var(--glass-surface);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-highlight), var(--glass-shadow);
+  -webkit-backdrop-filter: blur(18px) saturate(165%);
+  backdrop-filter: blur(18px) saturate(165%);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .liquid-pill {
+    background-color: var(--color-panel);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
 }
 

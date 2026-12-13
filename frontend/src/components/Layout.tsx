@@ -429,6 +429,7 @@ export function Layout() {
   )
   const { theme, choose: chooseTheme } = useThemePreference()
   const isDesktop = useMediaQuery('(min-width: 768px)')
+  const [mobileScrolled, setMobileScrolled] = useState(false)
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const location = useLocation()
@@ -493,6 +494,20 @@ export function Layout() {
     localStorage.setItem('pivot:density', density)
     document.documentElement.dataset.density = density
   }, [density])
+
+  useEffect(() => {
+    if (isDesktop) return
+    const sync = () => {
+      const next = window.scrollY > 28
+      setMobileScrolled((previous) => (previous === next ? previous : next))
+    }
+    const frame = window.requestAnimationFrame(sync)
+    window.addEventListener('scroll', sync, { passive: true })
+    return () => {
+      window.cancelAnimationFrame(frame)
+      window.removeEventListener('scroll', sync)
+    }
+  }, [isDesktop, location.pathname])
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -593,6 +608,13 @@ export function Layout() {
     })
   }
 
+  function scrollToTop() {
+    const reduced =
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    window.scrollTo({ top: 0, left: 0, behavior: reduced ? 'auto' : 'smooth' })
+  }
+
   return (
     <div
       className={cn(
@@ -606,24 +628,45 @@ export function Layout() {
         {currentPageLabel(location.pathname)}
       </div>
 
-      <header className="fixed inset-x-0 top-0 z-30 border-b border-line bg-panel/95 pt-[var(--safe-top)] backdrop-blur-md md:hidden">
-        <div className="flex h-12 items-center justify-between px-2">
+      {/* 移动端 iOS 26 风格悬浮胶囊顶栏：底部柔和渐隐遮罩 + 独立玻璃胶囊，滚动后渐显当前页标题 */}
+      <header className="pointer-events-none fixed inset-x-0 top-0 z-30 pt-[calc(var(--safe-top)+0.375rem)] md:hidden">
+        <div
+          aria-hidden="true"
+          className={cn(
+            'mobile-top-scrim pointer-events-none absolute inset-x-0 top-0 h-[calc(var(--safe-top)+4.5rem)] transition-opacity duration-200 motion-reduce:transition-none',
+            mobileScrolled ? 'opacity-100' : 'opacity-85',
+          )}
+        />
+        <div className="relative flex h-11 items-center justify-between gap-2 px-3">
           <button
             type="button"
             onClick={() => setOpen(true)}
-            className="inline-flex min-h-11 min-w-11 items-center justify-center text-paper"
+            className="liquid-pill pointer-events-auto inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-paper transition active:scale-95 motion-reduce:transition-none"
             aria-label="打开菜单"
           >
-            <Menu size={20} />
+            <Menu size={18} />
           </button>
-          <div className="min-w-0 truncate font-medium">{currentPageLabel(location.pathname)}</div>
+          <button
+            type="button"
+            onClick={scrollToTop}
+            tabIndex={mobileScrolled ? 0 : -1}
+            aria-hidden={!mobileScrolled}
+            className={cn(
+              'liquid-pill min-w-0 max-w-[60vw] truncate rounded-full px-3.5 py-1.5 text-sm font-medium text-paper transition duration-200 motion-reduce:transition-none',
+              mobileScrolled
+                ? 'pointer-events-auto translate-y-0 opacity-100 active:scale-95'
+                : 'pointer-events-none -translate-y-1 opacity-0',
+            )}
+          >
+            {currentPageLabel(location.pathname)}
+          </button>
           <button
             type="button"
             onClick={() => setPaletteOpen(true)}
-            className="inline-flex min-h-11 min-w-11 items-center justify-center text-paper"
+            className="liquid-pill pointer-events-auto inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-paper transition active:scale-95 motion-reduce:transition-none"
             aria-label="搜索页面"
           >
-            <Search size={18} />
+            <Search size={17} />
           </button>
         </div>
       </header>
@@ -913,7 +956,7 @@ export function Layout() {
       <main
         ref={mainRef}
         data-app-scroll
-        className="min-w-0 overflow-x-clip bg-ink px-4 pb-[calc(var(--app-tab)+env(safe-area-inset-bottom)+0.75rem)] pt-[calc(var(--app-header)+var(--safe-top)+0.75rem)] md:h-svh md:overflow-y-auto md:px-6 md:pb-6 md:pt-6 lg:px-8"
+        className="min-w-0 overflow-x-clip bg-ink px-4 pb-[calc(var(--app-tab)+env(safe-area-inset-bottom)+0.75rem)] pt-[calc(var(--app-header)+var(--safe-top)+0.5rem)] md:h-svh md:overflow-y-auto md:px-6 md:pb-6 md:pt-6 lg:px-8"
       >
         <PageContainer>
           {/* 按一级路径分组：/info 与 /info/:id 共用一次过渡，避免打开详情时重挂载瀑布流 */}
