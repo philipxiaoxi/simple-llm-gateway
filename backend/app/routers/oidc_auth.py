@@ -41,6 +41,7 @@ from app.services.oidc import (
     OIDC_BIND_COOKIE,
     OIDC_EXCHANGE_COOKIE,
     OIDC_TX_COOKIE,
+    SILENT_LOGIN_ERRORS,
     OidcError,
     apply_backchannel_logout,
     build_authorize_redirect,
@@ -119,6 +120,7 @@ def oidc_config() -> OidcConfigOut:
 async def oidc_login(
     request: Request,
     next: str | None = None,
+    prompt: str | None = None,
     db: Session = Depends(get_db),
 ) -> RedirectResponse:
     settings = get_settings()
@@ -129,6 +131,7 @@ async def oidc_login(
             db,
             request=request,
             next_path=next,
+            prompt=prompt,
             settings=settings,
         )
     except OidcError as error:
@@ -162,11 +165,22 @@ async def oidc_callback(
         return _error_redirect("oidc_not_configured", clear_tx=True)
 
     if error:
+        saved_next = "/"
         if state:
             stale = db.get(OidcAuthState, state)
             if stale is not None:
+                saved_next = sanitize_next_path(stale.next_path)
                 db.delete(stale)
                 db.commit()
+        # prompt=none 静默检测发现未登录属于正常分支，不记异常、不展示错误条，直接回到登录页
+        if error in SILENT_LOGIN_ERRORS:
+            params: dict[str, str] = {"silent_checked": "1"}
+            if saved_next != "/":
+                params["next"] = saved_next
+            response = RedirectResponse(f"/login?{urlencode(params)}", status_code=302)
+            response.headers["Cache-Control"] = "no-store"
+            response.delete_cookie(OIDC_TX_COOKIE, path="/")
+            return response
         enqueue_login_event(
             "oidc_login_denied",
             error,

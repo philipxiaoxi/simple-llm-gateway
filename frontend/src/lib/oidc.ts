@@ -45,7 +45,10 @@ export function canAttemptAutoOidcLogin(): boolean {
   }
 }
 
-export function startOidcLogin(nextPath?: string | null, { manual = false }: { manual?: boolean } = {}): void {
+export function startOidcLogin(
+  nextPath?: string | null,
+  { manual = false, prompt }: { manual?: boolean; prompt?: 'none' | 'login' } = {},
+): void {
   try {
     if (manual) {
       sessionStorage.removeItem(OIDC_SUPPRESS_AUTO_KEY)
@@ -55,11 +58,19 @@ export function startOidcLogin(nextPath?: string | null, { manual = false }: { m
     /* ignore */
   }
   const safeNext = sanitizeNextPath(nextPath)
-  const target =
-    safeNext && safeNext !== '/'
-      ? `/api/auth/oidc/login?next=${encodeURIComponent(safeNext)}`
-      : '/api/auth/oidc/login'
-  window.location.href = target
+  const params = new URLSearchParams()
+  if (safeNext && safeNext !== '/') {
+    params.set('next', safeNext)
+  }
+  if (prompt) {
+    params.set('prompt', prompt)
+  }
+  const query = params.toString()
+  window.location.href = query ? `/api/auth/oidc/login?${query}` : '/api/auth/oidc/login'
+}
+
+export function startSilentOidcLogin(nextPath?: string | null): void {
+  startOidcLogin(nextPath, { prompt: 'none' })
 }
 
 export function formatOidcError(code: string | null, desc: string | null): string {

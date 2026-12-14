@@ -10,6 +10,7 @@ import {
   formatOidcError,
   sanitizeNextPath,
   startOidcLogin,
+  startSilentOidcLogin,
   suppressOidcAutoLogin,
 } from '../lib/oidc'
 import { track } from '../lib/security'
@@ -27,6 +28,7 @@ export function LoginPage() {
 
   const nextPath = sanitizeNextPath(searchParams.get('next'))
   const loggedOut = searchParams.get('logged_out') === '1'
+  const silentChecked = searchParams.get('silent_checked') === '1'
   const manual = searchParams.get('manual') === '1'
   const oidcErrorCode = searchParams.get('oidc_error')
   const oidcErrorDesc = searchParams.get('oidc_error_desc')
@@ -50,12 +52,15 @@ export function LoginPage() {
           cfg.enabled &&
           cfg.auto_login &&
           !loggedOut &&
+          !silentChecked &&
           !manual &&
           !oidcErrorCode &&
           canAttemptAutoOidcLogin()
         ) {
           setRedirectingSso(true)
-          startOidcLogin(nextPath)
+          // 进入页面默认使用标准 OIDC prompt=none 静默检测：
+          // 已登录办公平台则无感自动登录，未登录则静默回跳本登录页不打断本地登录
+          startSilentOidcLogin(nextPath)
         }
       })
       .catch(() => {
@@ -64,7 +69,7 @@ export function LoginPage() {
     return () => {
       active = false
     }
-  }, [loggedOut, manual, navigate, nextPath, oidcErrorCode])
+  }, [loggedOut, manual, navigate, nextPath, oidcErrorCode, silentChecked])
 
   async function onSubmit(event: FormEvent) {
     event.preventDefault()
@@ -92,7 +97,7 @@ export function LoginPage() {
     return (
       <div className="flex min-h-svh flex-col items-center justify-center gap-3 bg-ink px-4 text-center">
         <div className="h-7 w-7 animate-spin rounded-full border-[3px] border-signal/20 border-t-signal" />
-        <div className="text-sm text-paper">正在跳转统一身份中心…</div>
+        <div className="text-sm text-paper">正在检测统一登录状态…</div>
         <button
           type="button"
           className="mt-2 text-xs text-mist underline underline-offset-4 hover:text-paper"
@@ -130,7 +135,7 @@ export function LoginPage() {
         ) : null}
 
         {oidcConfig?.enabled ? (
-          <div className="mt-5 space-y-4">
+          <div className="mt-5 space-y-3">
             <Button
               type="button"
               className="w-full gap-2"
@@ -139,6 +144,15 @@ export function LoginPage() {
               <ShieldCheck size={16} />
               <span>办公平台统一登录</span>
             </Button>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                className="text-xs text-mist transition-colors hover:text-paper"
+                onClick={() => startOidcLogin(nextPath, { manual: true, prompt: 'login' })}
+              >
+                切换统一身份账号（重新认证）
+              </button>
+            </div>
             <div className="flex items-center gap-3 text-xs text-mist">
               <div className="h-px flex-1 bg-line" />
               <span>或使用本地账号登录</span>

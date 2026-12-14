@@ -261,6 +261,57 @@ def test_oidc_access_denied_redirects_friendly_without_loop(oidc_env) -> None:
     assert "oidc_error=access_denied" in resp.headers["location"]
 
 
+def test_oidc_prompt_none_silent_login_and_prompt_login(oidc_env) -> None:
+    client, _ = oidc_env
+    # 1. prompt=none 透传到 IdP 授权端点
+    resp_silent = client.get(
+        "/api/auth/oidc/login",
+        params={"prompt": "none", "next": "/accounts"},
+        follow_redirects=False,
+    )
+    assert resp_silent.status_code == 302
+    params_silent = {k: v[0] for k, v in parse_qs(urlparse(resp_silent.headers["location"]).query).items()}
+    assert params_silent["prompt"] == "none"
+
+    # IdP 静默检测返回 login_required 时，应回到 /login?silent_checked=1&next=... 且不展示错误条
+    cb_silent = client.get(
+        "/api/auth/oidc/callback",
+        params={
+            "error": "login_required",
+            "error_description": "User is not authenticated",
+            "state": params_silent["state"],
+        },
+        follow_redirects=False,
+    )
+    assert cb_silent.status_code == 302
+    assert cb_silent.headers.get("cache-control") == "no-store"
+    loc = cb_silent.headers["location"]
+    assert loc.startswith("/login?")
+    cb_query = {k: v[0] for k, v in parse_qs(urlparse(loc).query).items()}
+    assert cb_query.get("silent_checked") == "1"
+    assert cb_query.get("next") == "/accounts"
+    assert "oidc_error" not in cb_query
+
+    # 2. prompt=login 透传到 IdP 授权端点
+    resp_relogin = client.get(
+        "/api/auth/oidc/login",
+        params={"prompt": "login"},
+        follow_redirects=False,
+    )
+    assert resp_relogin.status_code == 302
+    params_relogin = {k: v[0] for k, v in parse_qs(urlparse(resp_relogin.headers["location"]).query).items()}
+    assert params_relogin["prompt"] == "login"
+
+    # 3. prompt=none 与其他值混用时按 OIDC Core 1.0 拒绝（invalid_request）
+    resp_bad = client.get(
+        "/api/auth/oidc/login",
+        params={"prompt": "none login"},
+        follow_redirects=False,
+    )
+    assert resp_bad.status_code == 302
+    assert "oidc_error=invalid_request" in resp_bad.headers["location"]
+
+
 def test_oidc_first_login_forbids_auto_bind_and_requires_explicit_bind_page(oidc_env) -> None:
     """核心强制项：即便 preferred_username 与本地 admin 同名，首次登录也绝不自动绑定。"""
     client, idp = oidc_env

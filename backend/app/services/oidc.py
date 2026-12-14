@@ -41,6 +41,10 @@ from app.models import (
 )
 
 BACKCHANNEL_LOGOUT_EVENT = "http://schemas.openid.net/event/backchannel-logout"
+ALLOWED_OIDC_PROMPTS = frozenset({"none", "login", "consent", "select_account"})
+SILENT_LOGIN_ERRORS = frozenset(
+    {"login_required", "interaction_required", "consent_required", "account_selection_required"}
+)
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "testserver"})
 OIDC_TX_COOKIE = "xapi_oidc_tx"
 OIDC_BIND_COOKIE = "xapi_oidc_bind"
@@ -476,17 +480,32 @@ def extract_identity_claims(id_claims: dict[str, Any], userinfo: dict[str, Any] 
     }
 
 
+def normalize_prompt(raw: str | None) -> str | None:
+    value = (raw or "").strip()
+    if not value:
+        return None
+    tokens = value.split()
+    if any(token not in ALLOWED_OIDC_PROMPTS for token in tokens):
+        raise OidcError("invalid_request", "不支持的 prompt 参数")
+    if "none" in tokens and len(tokens) > 1:
+        raise OidcError("invalid_request", "prompt=none 不能与其他 prompt 值混用")
+    return " ".join(tokens)
+
+
 async def build_authorize_redirect(
     db: Session,
     *,
     request: Request,
     next_path: str | None = None,
+    prompt: str | None = None,
     settings: Settings | None = None,
 ) -> tuple[str, str, bool]:
     """创建防 CSRF/PKCE 状态并生成 IdP 授权重定向地址。返回 (authorize_url, tx_token, secure_cookie)。"""
     cfg = settings or get_settings()
     if not cfg.oidc_configured:
         raise OidcError("oidc_not_configured", "尚未配置 OIDC 客户端密钥", status_code=503)
+
+    normalized_prompt = normalize_prompt(prompt)
 
     # 先拉取 Discovery（网络 I/O 在写事务外）
     discovery = await get_discovery(cfg)
@@ -515,18 +534,19 @@ async def build_authorize_redirect(
     )
     db.commit()
 
-    query = urlencode(
-        {
-            "response_type": "code",
-            "client_id": cfg.oidc_client_id.strip(),
-            "redirect_uri": redirect_uri,
-            "scope": cfg.oidc_scope.strip() or "openid profile email",
-            "state": state,
-            "nonce": nonce,
-            "code_challenge": code_challenge,
-            "code_challenge_method": "S256",
-        }
-    )
+    query_params: dict[str, str] = {
+        "response_type": "code",
+        "client_id": cfg.oidc_client_id.strip(),
+        "redirect_uri": redirect_uri,
+        "scope": cfg.oidc_scope.strip() or "openid profile email",
+        "state": state,
+        "nonce": nonce,
+        "code_challenge": code_challenge,
+        "code_challenge_method": "S256",
+    }
+    if normalized_prompt:
+        query_params["prompt"] = normalized_prompt
+    query = urlencode(query_params)
     return f"{authorize_endpoint}?{query}", tx_token, is_secure_cookie(request, redirect_uri)
 
 
