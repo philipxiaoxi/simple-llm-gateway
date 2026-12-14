@@ -10,6 +10,8 @@ import { useTheme } from './lib/theme'
 import { ThemeSync } from './lib/useThemePreference'
 import { DashboardPage } from './pages/Dashboard'
 import { LoginPage } from './pages/Login'
+import { OidcBindPage } from './pages/OidcBind'
+import { OidcCompletePage } from './pages/OidcComplete'
 import type { ReactElement } from 'react'
 
 // 首屏只需要仪表盘和登录页，其余页面按路由懒加载，避免打进入口 chunk。
@@ -175,7 +177,12 @@ const queryClient = new QueryClient({
 })
 
 function Guard({ children }: { children: ReactElement }) {
-  if (!getToken()) return <Navigate to="/login" replace />
+  const location = useLocation()
+  if (!getToken()) {
+    const next = `${location.pathname}${location.search}`
+    const target = next && next !== '/' ? `/login?next=${encodeURIComponent(next)}` : '/login'
+    return <Navigate to={target} replace />
+  }
   return children
 }
 
@@ -207,6 +214,8 @@ export default function App() {
         <Suspense fallback={<RouteFallback />}>
           <Routes>
             <Route path="/login" element={<LoginPage />} />
+            <Route path="/auth/oidc/bind" element={<OidcBindPage />} />
+            <Route path="/auth/oidc/complete" element={<OidcCompletePage />} />
             <Route path="/share" element={<SharePage />} />
             <Route path="/share/leaderboard" element={<PublicLeaderboardPage />} />
             <Route path="/share/info" element={<PublicInfoPage />}>

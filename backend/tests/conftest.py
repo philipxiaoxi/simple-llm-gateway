@@ -52,6 +52,7 @@ def client(tmp_path, monkeypatch, request_content_capture) -> TestClient:
     monkeypatch.setenv("APP_BASE_URL", "http://testserver")
     monkeypatch.setenv("LOCAL_AGENT_TOKEN", "unit-test-local-agent-token")
     monkeypatch.setenv("MCP_CHROMA_PATH", str(tmp_path / "chroma"))
+    monkeypatch.delenv("OIDC_CLIENT_SECRET", raising=False)
     if request_content_capture is None:
         monkeypatch.delenv("REQUEST_CONTENT_CAPTURE_ENABLED", raising=False)
     else:
@@ -73,12 +74,14 @@ def client(tmp_path, monkeypatch, request_content_capture) -> TestClient:
     from app.services.job_settings import reset_job_settings
     from app.services.jobs import reset_jobs
     from app.services.model_caps import reset_catalog_cache
+    from app.services.oidc import reset_oidc_caches
     from app.services.read_cache import reset_read_caches
 
     reset_job_settings()
     reset_jobs()
     reset_catalog_cache()
     reset_chroma_client_cache()
+    reset_oidc_caches()
     reset_read_caches()
     set_embedding_client(FakeEmbeddingClient(dimensions=32))
 

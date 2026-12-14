@@ -9,17 +9,20 @@ import {
   Rows3,
   Search,
   Settings,
+  ShieldCheck,
   Star,
   Sun,
+  Unlink,
   X,
 } from 'lucide-react'
 import { motion, useReducedMotion } from 'motion/react'
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { api, clearToken, setToken } from '../lib/api'
+import { startOidcLogin, suppressOidcAutoLogin } from '../lib/oidc'
 import { flush, track } from '../lib/security'
 import { notifyBad, notifyOk } from '../lib/toast'
-import { MIN_PASSWORD_LENGTH, cn, errorMessage } from '../lib/utils'
+import { MIN_PASSWORD_LENGTH, cn, errorMessage, formatTime } from '../lib/utils'
 import { useMediaQuery } from '../lib/useMediaQuery'
 import { AssistantRoot } from './assistant/AssistantRoot'
 import { CommandPalette } from './command-palette'
@@ -30,7 +33,7 @@ import { NAV_GROUPS, PLAZA_APP_LINKS, SEARCH_LINKS, TAB_LINKS, currentPageLabel,
 import { useSession } from '../lib/session'
 import { useThemePreference } from '../lib/useThemePreference'
 import { ForceUpdateButton } from './PwaUpdate'
-import { Button, Dialog, Field, Input } from './ui'
+import { Badge, Button, Dialog, Field, Input } from './ui'
 
 type Density = 'comfortable' | 'compact'
 
@@ -217,6 +220,112 @@ function TabEditor({ canManageDefault }: { canManageDefault: boolean }) {
   )
 }
 
+function OidcBindingSection() {
+  const queryClient = useQueryClient()
+  const { data, isPending } = useQuery({
+    queryKey: ['me-oidc'],
+    queryFn: api.myOidcBinding,
+    retry: false,
+  })
+  const [confirmUnbind, setConfirmUnbind] = useState(false)
+  const unbind = useMutation({
+    mutationFn: api.unbindMyOidc,
+    onSuccess: (result) => {
+      setToken(result.token)
+      setConfirmUnbind(false)
+      void queryClient.invalidateQueries({ queryKey: ['me-oidc'] })
+      notifyOk('已解除统一身份绑定')
+    },
+    onError: (caught) => {
+      notifyBad(errorMessage(caught, '解绑失败'))
+    },
+  })
+
+  if (isPending || !data) return null
+  if (!data.oidc_enabled && !data.bound) return null
+
+  return (
+    <div className="rounded-xl border border-line bg-well/50 p-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-sm font-medium text-paper">
+          <ShieldCheck size={16} className="text-signal" />
+          <span>统一身份绑定（OIDC）</span>
+        </div>
+        <Badge tone={data.bound ? 'ok' : 'mist'}>{data.bound ? '已绑定' : '未绑定'}</Badge>
+      </div>
+      {data.bound && data.binding ? (
+        <div className="mt-2.5 space-y-2 text-xs text-mist">
+          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+            <div>
+              身份账号：<span className="font-mono text-paper">{data.binding.oidc_username || data.binding.oidc_sub}</span>
+            </div>
+            <div>
+              显示名称：<span className="text-paper">{data.binding.oidc_name || '—'}</span>
+            </div>
+            <div className="sm:col-span-2">
+              绑定邮箱：<span className="font-mono text-paper">{data.binding.oidc_email || '—'}</span>
+            </div>
+            <div className="sm:col-span-2">
+              绑定时间：<span className="text-paper">{formatTime(data.binding.created_at)}</span>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+            {confirmUnbind ? (
+              <>
+                <span className="text-danger">解绑后下次统一登录需重新验证绑定，确认吗？</span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="line"
+                  disabled={unbind.isPending}
+                  onClick={() => setConfirmUnbind(false)}
+                >
+                  取消
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="danger"
+                  disabled={unbind.isPending}
+                  onClick={() => unbind.mutate()}
+                >
+                  {unbind.isPending ? '解绑中…' : '确认解绑'}
+                </Button>
+              </>
+            ) : (
+              <Button
+                type="button"
+                size="sm"
+                variant="line"
+                className="gap-1.5 text-danger"
+                onClick={() => setConfirmUnbind(true)}
+              >
+                <Unlink size={14} />
+                <span>解除绑定</span>
+              </Button>
+            )}
+          </div>
+        </div>
+      ) : (
+        <div className="mt-2 flex flex-col gap-2 text-xs text-mist sm:flex-row sm:items-center sm:justify-between">
+          <span>当前本地账号尚未绑定办公平台统一身份；通过统一登录验证后即可完成手动绑定。</span>
+          {data.oidc_enabled ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="line"
+              className="shrink-0"
+              onClick={() => startOidcLogin('/', { manual: true })}
+            >
+              前往统一登录绑定
+            </Button>
+          ) : null}
+        </div>
+      )}
+    </div>
+  )
+}
+
 function ProfileForm() {
   const queryClient = useQueryClient()
   const { data } = useQuery({ queryKey: ['me'], queryFn: api.me })
@@ -266,7 +375,9 @@ function ProfileForm() {
   }
 
   return (
-      <div className="grid gap-3">
+      <div className="grid gap-4">
+        <OidcBindingSection />
+        <div className="grid gap-3">
         <Field label="新用户名（不改请留空）">
           <Input
             value={username}
@@ -289,6 +400,7 @@ function ProfileForm() {
           <Button type="button" disabled={pending} onClick={() => void submit()}>
             保存密码
           </Button>
+        </div>
         </div>
       </div>
   )
@@ -584,12 +696,24 @@ export function Layout() {
     node?.scrollIntoView({ block: 'nearest' })
   }, [location.pathname, collapsed, favoritesActive])
 
-  function logout() {
+  async function logout() {
     track('logout')
     flush()
+    suppressOidcAutoLogin()
+    let logoutUrl: string | null = null
+    try {
+      const result = await api.oidcLogout()
+      logoutUrl = result.logout_url || null
+    } catch {
+      logoutUrl = null
+    }
     clearToken()
     void queryClient.clear()
-    navigate('/login')
+    if (logoutUrl) {
+      window.location.href = logoutUrl
+      return
+    }
+    navigate('/login?logged_out=1', { replace: true })
   }
 
   const normalizedQuery = drawerQuery.trim().toLowerCase()
@@ -943,7 +1067,7 @@ export function Layout() {
           <Button
             variant="ghost"
             className="h-10 w-10 shrink-0 justify-center p-0 text-mist lg:h-9 lg:w-9"
-            onClick={logout}
+            onClick={() => void logout()}
             title="退出登录"
             aria-label="退出登录"
           >

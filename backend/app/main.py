@@ -64,6 +64,7 @@ from app.routers import (
     local_agent,
     oauth,
     offline,
+    oidc_auth,
     proxy,
     public_gate,
     share,
@@ -87,6 +88,7 @@ from app.services.knowledge_jobs import start_knowledge_job_workers
 from app.services.knowledge_retention import retention_loop as knowledge_retention_loop
 from app.services.log_content import content_worker
 from app.services.mcp_logs import CallMeta, reset_call_meta, set_call_meta
+from app.services.oidc import cleanup_expired_oidc_records
 from app.services.permission_guard import require_admin_permission
 from app.services.security_audit import SecurityAuditMiddleware, audit_worker
 from app.services.security_retention import retention_loop as security_retention_loop
@@ -137,6 +139,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     try:
         reconcile_stuck_downloads(session)
         cleanup_expired_oauth_states(session)
+        cleanup_expired_oidc_records(session)
         reconcile_stuck_knowledge_jobs(session)
         from app.capabilities.site.sites import reconcile_stuck as reconcile_stuck_site_versions
 
@@ -205,6 +208,7 @@ app = FastAPI(
 app.include_router(health.router)
 app.include_router(local_agent.router)
 app.include_router(admin_auth.router)
+app.include_router(oidc_auth.router)
 # 管理接口统一挂在带功能权限守卫的父路由下。`/api/admin/login`、`/api/admin/me` 与签名令牌
 # 资产路由（图片/视频素材、资讯媒体）不在此列，见下方单独挂载的 router。
 admin_guard = APIRouter(dependencies=[Depends(require_admin_permission)])
@@ -466,8 +470,19 @@ SPA_SEGMENTS = frozenset(
         "security",
     }
 )
+SPA_EXACT_PATHS = frozenset(
+    {
+        "auth/oidc/bind",
+        "auth/oidc/complete",
+    }
+)
+
+
 def is_spa_route(full_path: str) -> bool:
     """是否为已知前端路由（对照 SPA_SEGMENTS），未知路径应返回真 404。"""
+    normalized = full_path.strip("/")
+    if normalized in SPA_EXACT_PATHS:
+        return True
     return full_path.split("/", 1)[0] in SPA_SEGMENTS
 
 

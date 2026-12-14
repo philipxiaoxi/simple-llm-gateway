@@ -63,6 +63,7 @@ export default defineConfig({
         navigateFallbackDenylist: [
           /^\/sites\//,
           /^\/api\//,
+          /^\/auth\/oidc\/login(\?|$)/,
           /^\/v1\//,
           /^\/mcp(\/|$)/,
           /^\/anthropic\//,
@@ -102,6 +103,7 @@ export default defineConfig({
     proxy: {
       // 语音房间走 WebSocket，必须显式打开 ws（字符串简写不会代理 upgrade）
       '/api': { target: backendTarget, changeOrigin: true, ws: true },
+      '/auth/oidc/login': { target: backendTarget, changeOrigin: true },
       '/v1': backendTarget,
       '/sites': backendTarget,
       '/anthropic': backendTarget,

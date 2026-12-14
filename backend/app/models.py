@@ -1704,3 +1704,105 @@ class AssistantApproval(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
     decided_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     executed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class UserOidcBinding(Base):
+    """本地账号与 OIDC 身份的显式绑定关系。严禁按邮箱/用户名自动绑定。"""
+
+    __tablename__ = "user_oidc_bindings"
+    __table_args__ = (
+        UniqueConstraint("oidc_issuer", "oidc_sub", name="uq_user_oidc_bindings_issuer_sub"),
+        UniqueConstraint("oidc_issuer", "local_user_id", name="uq_user_oidc_bindings_issuer_local_user"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    oidc_issuer: Mapped[str] = mapped_column(String(256), nullable=False)
+    oidc_sub: Mapped[str] = mapped_column(String(256), nullable=False)
+    local_user_id: Mapped[int] = mapped_column(
+        ForeignKey("admins.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    oidc_username: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    oidc_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    oidc_email: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    oidc_role: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+
+class OidcAuthState(Base):
+    """单次 OIDC 登录事务的防 CSRF/重放状态与 PKCE S256 校验参数。"""
+
+    __tablename__ = "oidc_auth_states"
+
+    state: Mapped[str] = mapped_column(String(128), primary_key=True)
+    tx_token_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    nonce: Mapped[str] = mapped_column(String(128), nullable=False)
+    code_verifier: Mapped[str] = mapped_column(String(256), nullable=False)
+    redirect_uri: Mapped[str] = mapped_column(String(512), nullable=False)
+    next_path: Mapped[str] = mapped_column(String(512), default="/", nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+
+class OidcPendingBind(Base):
+    """首次 OIDC 登录未绑定时的短期一次性待绑定票据。"""
+
+    __tablename__ = "oidc_pending_binds"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    oidc_issuer: Mapped[str] = mapped_column(String(256), nullable=False)
+    oidc_sub: Mapped[str] = mapped_column(String(256), nullable=False, index=True)
+    oidc_sid: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    oidc_username: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    oidc_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    oidc_email: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    oidc_role: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    oidc_groups_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    id_token_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    refresh_token_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    access_token_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    token_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    next_path: Mapped[str] = mapped_column(String(512), default="/", nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+
+class OidcSession(Base):
+    """服务端保存的 OIDC 会话与加密凭据（id_token / refresh_token），用于单点退出与令牌轮换。"""
+
+    __tablename__ = "oidc_sessions"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    local_user_id: Mapped[int] = mapped_column(
+        ForeignKey("admins.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    oidc_issuer: Mapped[str] = mapped_column(String(256), nullable=False)
+    oidc_sub: Mapped[str] = mapped_column(String(256), nullable=False, index=True)
+    oidc_sid: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    id_token_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    refresh_token_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    access_token_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    token_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+
+class OidcExchangeCode(Base):
+    """回调成功后交给前端换取本地 JWT 的一次性短期票据，避免 JWT 出现在 URL 中。"""
+
+    __tablename__ = "oidc_exchange_codes"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    local_user_id: Mapped[int] = mapped_column(
+        ForeignKey("admins.id", ondelete="CASCADE"), nullable=False
+    )
+    oidc_session_id: Mapped[str] = mapped_column(
+        ForeignKey("oidc_sessions.id", ondelete="CASCADE"), nullable=False
+    )
+    next_path: Mapped[str] = mapped_column(String(512), default="/", nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)

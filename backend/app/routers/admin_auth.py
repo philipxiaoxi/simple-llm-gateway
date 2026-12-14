@@ -6,11 +6,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.clock import utcnow
+from app.config import get_settings
 from app.crypto import hash_password, verify_password
 from app.db import get_db
 from app.deps import admin_role_view, create_access_token, get_current_admin
 from app.login_gate import LoginLocked, login_gate
-from app.models import Admin, AdminPreference
+from app.models import Admin, AdminPreference, UserOidcBinding
 from app.nav_tabs import clear_custom, resolve_for_admin, resolve_home, save_custom
 from app.schemas import (
     AdminUpdateRequest,
@@ -20,10 +21,13 @@ from app.schemas import (
     MeRoleOut,
     NavTabsOut,
     NavTabsUpdate,
+    OidcBindingOut,
+    OidcBindingStatusOut,
     PreferencesOut,
     PreferencesUpdate,
 )
 from app.services.client_meta import client_meta
+from app.services.oidc import normalize_issuer, revoke_user_oidc_sessions
 from app.services.security_audit import enqueue_login_event, record_auth_failure
 
 router = APIRouter(prefix="/api/admin", tags=["admin-auth"])
@@ -207,4 +211,74 @@ def update_my_preferences(
         theme=row.theme,
         mcp_favorites=_preference_favorites(row),
         nav_favorites=_preference_nav_favorites(row),
+    )
+
+
+@router.get("/me/oidc", response_model=OidcBindingStatusOut)
+def my_oidc_binding(admin: Admin = Depends(get_current_admin), db: Session = Depends(get_db)) -> OidcBindingStatusOut:
+    settings = get_settings()
+    issuer = normalize_issuer(settings.oidc_issuer) if settings.oidc_issuer else ""
+    binding: UserOidcBinding | None = None
+    if issuer:
+        binding = db.scalar(
+            select(UserOidcBinding).where(
+                UserOidcBinding.oidc_issuer == issuer,
+                UserOidcBinding.local_user_id == admin.id,
+            )
+        )
+    if binding is None:
+        binding = db.scalar(
+            select(UserOidcBinding)
+            .where(UserOidcBinding.local_user_id == admin.id)
+            .order_by(UserOidcBinding.created_at.desc())
+        )
+    return OidcBindingStatusOut(
+        oidc_enabled=settings.oidc_configured,
+        bound=binding is not None,
+        binding=(
+            OidcBindingOut(
+                oidc_issuer=binding.oidc_issuer,
+                oidc_sub=binding.oidc_sub,
+                oidc_username=binding.oidc_username,
+                oidc_name=binding.oidc_name,
+                oidc_email=binding.oidc_email,
+                oidc_role=binding.oidc_role,
+                created_at=binding.created_at,
+                updated_at=binding.updated_at,
+            )
+            if binding is not None
+            else None
+        ),
+    )
+
+
+@router.delete("/me/oidc", response_model=LoginResponse)
+def unbind_my_oidc(
+    request: Request,
+    admin: Admin = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> LoginResponse:
+    bindings = db.scalars(
+        select(UserOidcBinding).where(UserOidcBinding.local_user_id == admin.id)
+    ).all()
+    if not bindings:
+        raise HTTPException(status_code=404, detail="当前账号尚未绑定统一身份")
+    for binding in bindings:
+        db.delete(binding)
+    revoke_user_oidc_sessions(db, admin.id)
+    db.commit()
+    enqueue_login_event(
+        "oidc_unbind",
+        admin.username,
+        _request_meta(request),
+        severity="warn",
+        headers=dict(request.headers),
+        status=200,
+        path="/api/admin/me/oidc",
+        method="DELETE",
+    )
+    return LoginResponse(
+        token=create_access_token(admin),
+        username=admin.username,
+        home_path=resolve_home(db, admin),
     )

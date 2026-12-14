@@ -7,21 +7,42 @@ from fastapi import Depends, Header, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
+from app.clock import utcnow
 from app.config import get_settings
 from app.crypto import hash_api_key
 from app.db import get_db
-from app.models import Admin, ApiKey, ApiKeyAccount
+from app.models import Admin, ApiKey, ApiKeyAccount, OidcSession
 
 
-def create_access_token(admin: Admin) -> str:
+def create_access_token(admin: Admin, *, sid: str | None = None) -> str:
     settings = get_settings()
-    expire = datetime.now(UTC) + timedelta(days=settings.jwt_expire_days)
-    payload = {
+    expire = datetime.now(UTC) + timedelta(hours=int(settings.session_expire_hours))
+    payload: dict[str, object] = {
         "sub": admin.username,
         "ver": int(admin.token_version or 0),
         "exp": expire,
     }
+    if sid:
+        payload["sid"] = sid
     return jwt.encode(payload, settings.app_secret_key, algorithm="HS256")
+
+
+def extract_token_sid(authorization: str | None) -> str | None:
+    if not authorization or not authorization.lower().startswith("bearer "):
+        return None
+    token = authorization.split(" ", 1)[1].strip()
+    settings = get_settings()
+    try:
+        payload = jwt.decode(
+            token,
+            settings.app_secret_key,
+            algorithms=["HS256"],
+            options={"verify_exp": False},
+        )
+    except jwt.PyJWTError:
+        return None
+    sid = payload.get("sid")
+    return str(sid) if isinstance(sid, str) and sid else None
 
 
 def _unauthorized(detail: str) -> HTTPException:
@@ -51,6 +72,17 @@ def get_current_admin(
     token_version = int(payload.get("ver") or 0)
     if token_version != int(admin.token_version or 0):
         raise _unauthorized("登录已失效")
+    sid = payload.get("sid")
+    if isinstance(sid, str) and sid:
+        oidc_session = db.get(OidcSession, sid)
+        now = utcnow()
+        if (
+            oidc_session is None
+            or oidc_session.local_user_id != admin.id
+            or oidc_session.revoked_at is not None
+            or oidc_session.expires_at <= now
+        ):
+            raise _unauthorized("登录已失效")
     return admin
 
 

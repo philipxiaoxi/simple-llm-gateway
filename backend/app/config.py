@@ -56,8 +56,29 @@ class Settings(BaseSettings):
     # 只有直连地址落在这些网段时，才信任 X-Forwarded-For / X-Real-IP。逗号分隔，支持前缀或 CIDR。
     trusted_proxy_cidrs: str = "172.20.0.0/16"
     quota_refresh_interval_seconds: int = 3600
-    jwt_expire_days: int = 7
+    # 业务本地会话默认有效期（小时），与统一身份中心（默认 24 小时）保持对齐
+    session_expire_hours: PositiveInt = 24
+    jwt_expire_days: int = 1
     transfer_token_ttl_seconds: PositiveInt = DEFAULT_RESOURCE_TOKEN_TTL_SECONDS
+    # ---- 统一身份中心 OIDC 单点登录（Authorization Code + PKCE S256 + Back-Channel Logout）----
+    oidc_enabled: bool = True
+    oidc_auto_login: bool = True
+    oidc_issuer: str = "https://nav.void888.top"
+    oidc_client_id: str = "op_91638d1043c8d197536f"
+    # 客户端密钥仅通过环境变量 OIDC_CLIENT_SECRET 注入，严禁硬编码到源码
+    oidc_client_secret: str = ""
+    oidc_scope: str = "openid profile email"
+    # 允许的回调地址列表（逗号分隔），按访问域名动态匹配，避免多域名回跳错位
+    oidc_redirect_uris: str = (
+        "https://xapi.void888.top/api/auth/oidc/callback,"
+        "https://xapi.xiaotao2333.top:344/api/auth/oidc/callback"
+    )
+    oidc_timeout_seconds: int = 15
+    oidc_state_ttl_seconds: int = 600
+    oidc_pending_ttl_seconds: int = 600
+    oidc_exchange_ttl_seconds: int = 60
+    oidc_jwks_cache_ttl_seconds: int = 3600
+    oidc_discovery_cache_ttl_seconds: int = 3600
     frontend_dist: str = ""
     skills_path: str = ""
     tools_path: str = ""
@@ -297,6 +318,19 @@ class Settings(BaseSettings):
     security_gateway_ip_rpm: int = 300
     # 安全联系人：配置后 /.well-known/security.txt 才会提供
     security_contact: str = ""
+
+    @property
+    def oidc_configured(self) -> bool:
+        return bool(
+            self.oidc_enabled
+            and self.oidc_issuer.strip()
+            and self.oidc_client_id.strip()
+            and self.oidc_client_secret.strip()
+        )
+
+    @property
+    def oidc_allowed_redirect_uris(self) -> list[str]:
+        return [item.strip() for item in self.oidc_redirect_uris.split(",") if item.strip()]
 
     @property
     def database_url(self) -> str:

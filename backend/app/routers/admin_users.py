@@ -22,6 +22,7 @@ from app.schemas import (
     NavTabsUpdate,
 )
 from app.services.client_meta import client_meta
+from app.services.oidc import revoke_user_oidc_sessions
 from app.services.permission_guard import (
     has_permission,
     parse_permissions,
@@ -215,6 +216,7 @@ def update_user(
                 raise HTTPException(status_code=409, detail="不能停用当前登录账号")
             _ensure_not_last_wildcard(db, target, "不能停用最后一个管理员")
             target.token_version = int(target.token_version or 0) + 1
+            revoke_user_oidc_sessions(db, target.id)
         target.is_enabled = bool(payload.is_enabled)
     db.commit()
     db.refresh(target)
@@ -235,6 +237,7 @@ def reset_password(
     _validate_password(payload.password)
     target.password_hash = hash_password(payload.password)
     target.token_version = int(target.token_version or 0) + 1
+    revoke_user_oidc_sessions(db, target.id)
     db.commit()
     db.refresh(target)
     _audit(request, "admin_user_password_reset", admin.username, f"/api/admin/users/{target.id}", 200)

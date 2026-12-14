@@ -98,6 +98,57 @@ class LoginResponse(BaseModel):
     home_path: str | None = None
 
 
+class OidcConfigOut(BaseModel):
+    enabled: bool
+    auto_login: bool
+    issuer: str = ""
+    login_url: str = "/api/auth/oidc/login"
+
+
+class OidcLoginResponse(LoginResponse):
+    next_path: str = "/"
+    oidc_session: bool = True
+
+
+class OidcBindPendingOut(BaseModel):
+    oidc_issuer: str
+    oidc_sub: str
+    username: str | None = None
+    name: str | None = None
+    email: str | None = None
+    role: str | None = None
+    groups: list[str] = Field(default_factory=list)
+    expires_at: datetime
+    next_path: str = "/"
+
+
+class OidcBindRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=256)
+
+
+class OidcLogoutResponse(BaseModel):
+    ok: bool = True
+    logout_url: str | None = None
+
+
+class OidcBindingOut(BaseModel):
+    oidc_issuer: str
+    oidc_sub: str
+    oidc_username: str | None = None
+    oidc_name: str | None = None
+    oidc_email: str | None = None
+    oidc_role: str | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class OidcBindingStatusOut(BaseModel):
+    oidc_enabled: bool
+    bound: bool
+    binding: OidcBindingOut | None = None
+
+
 class AdminUpdateRequest(BaseModel):
     current_password: str
     username: str | None = None

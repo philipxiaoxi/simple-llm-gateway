@@ -23,6 +23,50 @@ export type Me = {
   permissions: string[]
 }
 
+export type OidcConfig = {
+  enabled: boolean
+  auto_login: boolean
+  issuer: string
+  login_url: string
+}
+
+export type OidcLoginResult = {
+  token: string
+  username: string
+  home_path?: string | null
+  next_path: string
+  oidc_session: boolean
+}
+
+export type OidcBindPending = {
+  oidc_issuer: string
+  oidc_sub: string
+  username: string | null
+  name: string | null
+  email: string | null
+  role: string | null
+  groups: string[]
+  expires_at: string
+  next_path: string
+}
+
+export type OidcBindingInfo = {
+  oidc_issuer: string
+  oidc_sub: string
+  oidc_username: string | null
+  oidc_name: string | null
+  oidc_email: string | null
+  oidc_role: string | null
+  created_at: string
+  updated_at: string
+}
+
+export type OidcBindingStatus = {
+  oidc_enabled: boolean
+  bound: boolean
+  binding: OidcBindingInfo | null
+}
+
 export type NavTabItem = { path: string; label: string; perm: string }
 
 export type NavTabs = {
@@ -98,8 +142,9 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   // 401 强制登出只对管理后台接口生效，/api/share 等自助页面无需登录
   if (response.status === 401 && path.startsWith('/api/admin') && !path.endsWith('/login')) {
     clearToken()
-    if (!window.location.pathname.startsWith('/login')) {
-      window.location.href = '/login'
+    if (!window.location.pathname.startsWith('/login') && !window.location.pathname.startsWith('/auth/oidc/')) {
+      const next = `${window.location.pathname}${window.location.search}`
+      window.location.href = next && next !== '/' ? `/login?next=${encodeURIComponent(next)}` : '/login'
     }
   }
   if (response.status === 403) {
@@ -1020,6 +1065,21 @@ export const api = {
     request<{ token: string; username: string }>('/api/admin/me', {
       method: 'PATCH',
       body: JSON.stringify(payload),
+    }),
+  oidcConfig: () => request<OidcConfig>('/api/auth/oidc/config'),
+  oidcExchange: () => request<OidcLoginResult>('/api/auth/oidc/exchange', { method: 'POST' }),
+  oidcBindPending: () => request<OidcBindPending>('/api/auth/oidc/bind/pending'),
+  oidcBind: (username: string, password: string) =>
+    request<OidcLoginResult>('/api/auth/oidc/bind', {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    }),
+  oidcBindCancel: () => request<{ ok: boolean }>('/api/auth/oidc/bind/cancel', { method: 'POST' }),
+  oidcLogout: () => request<{ ok: boolean; logout_url: string | null }>('/api/auth/oidc/logout', { method: 'POST' }),
+  myOidcBinding: () => request<OidcBindingStatus>('/api/admin/me/oidc'),
+  unbindMyOidc: () =>
+    request<{ token: string; username: string; home_path?: string | null }>('/api/admin/me/oidc', {
+      method: 'DELETE',
     }),
   roles: () => request<RoleSummary[]>('/api/admin/roles'),
   createRole: (payload: { name: string; permissions: string[] }) =>
