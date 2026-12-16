@@ -41,6 +41,7 @@ def test_external_integration_kit(client, auth_headers):
         assert WORKER in paths
         assert "/v1/external-mcp/artifacts/{artifact_id}/upload" in paths
         assert "/v1/external-mcp/instances/{instance_id}/calls/{call_id}/inputs/{file_id}" in paths
+        assert "/v1/external-mcp/instances/{instance_id}/calls/{call_id}/progress" in paths
 
 
 def test_heartbeat_history_buckets(client, auth_headers, monkeypatch):

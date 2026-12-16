@@ -280,6 +280,9 @@ async def upload_external_input_file(
                 content_type=resolved_ctype,
                 expires_at=expires_at,
             )
+        usage = await asyncio.to_thread(external_mcp.service_input_file_usage, service_id, metadata["file_id"])
+        if usage:
+            metadata = {**metadata, "usage": usage}
         return JSONResponse(metadata, status_code=201, headers={"Cache-Control": "no-store"})
     except CapabilityError as error:
         return _error(error.status_code, error.error_type, error.message, error.diagnostics)
@@ -380,18 +383,30 @@ async def _parse_external_multipart(
 
         global_max = files.max_input_bytes()
         per_field_counts: dict[str, int] = {}
+        allowed_fields = list(specs.keys())
+        uploaded_field_names = {field for field, _ in uploads}
         if len(uploads) > files.MAX_INPUT_FILES:
             raise CapabilityError(f"单次调用最多上传 {files.MAX_INPUT_FILES} 个文件", 422, "invalid_request")
         for field, upload in uploads:
+            # For unambiguous single-file-field tools, accept generic "-F file=@..." as an alias.
+            if field == "file" and field not in specs and len(specs_list) == 1 and specs_list[0]["field"] not in uploaded_field_names:
+                field = specs_list[0]["field"]
             if field not in specs:
-                raise CapabilityError(f"未知文件字段: {field}", 422, "invalid_request")
+                raise CapabilityError(
+                    f"未知文件字段: {field}；允许字段: {json.dumps(allowed_fields, ensure_ascii=False)}",
+                    422,
+                    "invalid_request",
+                )
             spec = specs[field]
             per_field_counts[field] = per_field_counts.get(field, 0) + 1
             if not spec.get("multiple") and per_field_counts[field] > 1:
                 raise CapabilityError(f"文件字段 {field} 仅支持单个文件", 422, "invalid_request")
             ctype = files.normalize_content_type(upload.content_type)
             if not files.mime_matches(ctype, spec.get("accept") or []):
-                raise CapabilityError(f"文件字段 {field} 不支持类型 {ctype}", 422, "invalid_request")
+                allowed_mimes = ", ".join(spec.get("accept") or [])
+                raise CapabilityError(
+                    f"文件字段 {field} 不支持类型 {ctype}（允许：{allowed_mimes}）", 422, "invalid_request"
+                )
             limit = min(global_max, spec["max_size_bytes"]) if spec.get("max_size_bytes") else global_max
             metadata = await _stream_upload_to_input(
                 chunks_iter=_upload_file_chunks(upload),

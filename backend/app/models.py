@@ -76,6 +76,7 @@ class ExternalMcpCall(Base):
     operation: Mapped[str] = mapped_column(String(32))
     arguments: Mapped[str] = mapped_column(Text)
     inputs: Mapped[str] = mapped_column(Text, default="[]")
+    progress: Mapped[str | None] = mapped_column(Text)
     deadline: Mapped[datetime] = mapped_column(DateTime, index=True)
     state: Mapped[str] = mapped_column(String(16), default="queued")
     epoch: Mapped[str | None] = mapped_column(String(32))
@@ -103,11 +104,15 @@ class ExternalMcpArtifact(Base):
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True)
     # Artifacts can remain downloadable after the short-lived call row is pruned.
+    service_id: Mapped[str] = mapped_column(String(24), default="", index=True)
     call_id: Mapped[str] = mapped_column(String(32), index=True)
     dispatch_id: Mapped[str] = mapped_column(String(32))
     filename: Mapped[str] = mapped_column(String(200))
     content_type: Mapped[str] = mapped_column(String(128))
-    size_bytes: Mapped[int] = mapped_column(Integer)
+    size_bytes: Mapped[int] = mapped_column(BigInteger)
+    sha256: Mapped[str | None] = mapped_column(String(64), index=True)
+    # Points to the backing file ID on disk when deduplicated across calls of the same service.
+    blob_id: Mapped[str | None] = mapped_column(String(32), index=True)
     upload_digest: Mapped[str] = mapped_column(String(64))
     state: Mapped[str] = mapped_column(String(16), default="pending")
     expires_at: Mapped[datetime] = mapped_column(DateTime, index=True)

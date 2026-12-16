@@ -182,7 +182,7 @@ async def fetch_image(url):
                     response.raise_for_status()
                     data = bytearray()
                     async for chunk in response.aiter_bytes():
-                        if len(data) + len(chunk) > files.MAX_SIZE:
+                        if len(data) + len(chunk) > min(files.MAX_SIZE, 32 * 1024 * 1024):
                             raise CapabilityError("图片超过下载大小上限", 413, "payload_too_large")
                         data.extend(chunk)
                     kind = image_type(data)

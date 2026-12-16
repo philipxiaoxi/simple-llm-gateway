@@ -213,6 +213,17 @@ def _ensure_columns(engine: Engine) -> None:
         external_call_columns = {row[1] for row in connection.execute(text("PRAGMA table_info(external_mcp_calls)"))}
         if external_call_columns and "inputs" not in external_call_columns:
             connection.execute(text("ALTER TABLE external_mcp_calls ADD COLUMN inputs TEXT DEFAULT '[]' NOT NULL"))
+        if external_call_columns and "progress" not in external_call_columns:
+            connection.execute(text("ALTER TABLE external_mcp_calls ADD COLUMN progress TEXT"))
+        external_artifact_columns = {
+            row[1] for row in connection.execute(text("PRAGMA table_info(external_mcp_artifacts)"))
+        }
+        if external_artifact_columns and "service_id" not in external_artifact_columns:
+            connection.execute(text("ALTER TABLE external_mcp_artifacts ADD COLUMN service_id VARCHAR(24) DEFAULT '' NOT NULL"))
+        if external_artifact_columns and "sha256" not in external_artifact_columns:
+            connection.execute(text("ALTER TABLE external_mcp_artifacts ADD COLUMN sha256 VARCHAR(64)"))
+        if external_artifact_columns and "blob_id" not in external_artifact_columns:
+            connection.execute(text("ALTER TABLE external_mcp_artifacts ADD COLUMN blob_id VARCHAR(32)"))
         added_header_spoof = "header_spoof" not in account_columns
         for column, statement in account_statements.items():
             if column not in account_columns:

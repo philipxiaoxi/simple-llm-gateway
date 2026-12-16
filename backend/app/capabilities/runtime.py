@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -49,6 +50,7 @@ async def invoke_capability(
     system: bool = False,
     prebound_inputs: list[dict[str, Any]] | None = None,
     call_id: str | None = None,
+    on_progress: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
 ) -> dict[str, Any]:
     is_external = capability_id.startswith(external_mcp.PREFIX)
     redact_body = is_external or capability_id in MEDIA_CAPABILITIES or capability_id == "pexafy"
@@ -73,6 +75,7 @@ async def invoke_capability(
                 mcp_key_id=mcp_key.id,
                 prebound_inputs=prebound_inputs,
                 call_id=call_id,
+                on_progress=on_progress,
             )
         else:
             assert ensure_provider is not None
@@ -114,6 +117,7 @@ async def invoke_tool(
     tool_name: str,
     payload: dict[str, Any] | None = None,
     system: bool = False,
+    on_progress: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
 ) -> dict[str, Any]:
     resolved = resolve_tool(tool_name) or external_mcp.split_tool(tool_name)
     if resolved is None:
@@ -126,6 +130,7 @@ async def invoke_tool(
         operation=operation,
         payload=payload,
         system=system,
+        on_progress=on_progress,
     )
 
 

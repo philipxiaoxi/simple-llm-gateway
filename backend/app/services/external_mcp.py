@@ -7,7 +7,8 @@ import hashlib
 import json
 import re
 import secrets
-from contextlib import contextmanager
+from collections.abc import Awaitable, Callable
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -69,9 +70,18 @@ class Tool(BaseModel):
     output_schema: dict[str, Any] | None = None
     example: dict[str, Any] | None = None
     returns: str = Field(default="", max_length=1000)
-    timeout_seconds: int = Field(default=20, ge=1, le=300)
+    timeout_seconds: int = Field(default=20, ge=1, le=600)
     side_effects: bool = True
     input_files: list[InputFileSpec] = Field(default_factory=list, max_length=files.MAX_INPUT_FILES)
+
+
+class CallProgress(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    dispatch_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    progress: float = Field(ge=0)
+    total: float | None = Field(default=None, gt=0)
+    message: str = Field(default="", max_length=500)
 
 
 class Registration(BaseModel):
@@ -219,30 +229,47 @@ def augment_tool_input_schema(tool: dict, capability_id: str) -> dict:
     props = dict(base.get("properties") or {})
     file_props: dict[str, Any] = {}
     file_required: list[str] = []
+    max_input_label = files.format_size_label(files.max_input_bytes())
+    inline_label = files.format_size_label(files.max_inline_input_bytes())
+    field_names = [spec["field"] for spec in specs]
     for spec in specs:
         hints = []
         if spec.get("description"):
             hints.append(spec["description"])
         if spec.get("accept"):
             hints.append(f"允许类型：{', '.join(spec['accept'])}")
-        if spec.get("max_size_bytes"):
-            mb = max(1, round(spec["max_size_bytes"] / (1024 * 1024), 1))
-            hints.append(f"单文件上限约 {mb} MiB")
+        limit_label = files.format_size_label(spec["max_size_bytes"]) if spec.get("max_size_bytes") else max_input_label
+        hints.append(f"单文件上限 {limit_label}")
         hints.append(
-            f"传预上传 file_id（POST /v1/capabilities/{capability_id}/input-files）"
-            "或小文件对象 {filename, content_type, content_base64}；"
-            f"REST 亦可直接 multipart/form-data 字段 {spec['field']} 上传"
+            f"支持两种格式：(1) 推荐：先调用 POST /v1/capabilities/{capability_id}/input-files 预上传获取 file_id 字符串（上限 {limit_label}）；"
+            f"(2) 仅 ≤ {inline_label} 小文件可用内联对象 {{filename, content_type, content_base64}}；"
+            f"REST 亦可直接 multipart/form-data 使用字段 {spec['field']} 上传"
         )
         desc = "；".join(hints)
         if spec.get("multiple"):
-            file_props[spec["field"]] = {"type": "array", "items": {"type": "string"}, "description": desc}
+            file_props[spec["field"]] = {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": desc,
+                "examples": [["<file_id>"]],
+            }
         else:
-            file_props[spec["field"]] = {"type": "string", "description": desc}
+            file_props[spec["field"]] = {
+                "type": "string",
+                "description": desc,
+                "examples": ["<file_id>"],
+            }
         if spec.get("required"):
             file_required.append(spec["field"])
+    example_map = {spec["field"]: (["<file_id>"] if spec.get("multiple") else "<file_id>") for spec in specs}
     file_schema: dict[str, Any] = {
         "type": "object",
-        "description": f"二进制输入文件引用（先通过 POST /v1/capabilities/{capability_id}/input-files 上传获得 file_id）",
+        "description": (
+            f"二进制输入文件映射表，键名必须为本工具声明的字段名 {json.dumps(field_names, ensure_ascii=False)}，"
+            f"例如 {json.dumps({'input_files': example_map}, ensure_ascii=False)}。"
+            f"大文件（上限 {max_input_label}）请先调用 POST /v1/capabilities/{capability_id}/input-files 预上传拿 file_id 字符串；"
+            f"仅 ≤ {inline_label} 小文件可内联 content_base64"
+        ),
         "properties": file_props,
         "additionalProperties": False,
     }
@@ -292,8 +319,12 @@ def catalog(db: Session, *, include_offline: bool = False, allowed: set[str] | N
         tools = []
         rest_endpoints = []
         has_binary_inputs = False
+        max_timeout = 0
+        first_file_example: tuple[str, dict[str, Any]] | None = None
         for tool in manifest["tools"]:
-            has_files = bool(tool.get("input_files"))
+            specs = tool.get("input_files") or []
+            has_files = bool(specs)
+            max_timeout = max(max_timeout, int(tool.get("timeout_seconds") or 20))
             if has_files:
                 has_binary_inputs = True
             tool_entry = dict(
@@ -303,13 +334,22 @@ def catalog(db: Session, *, include_offline: bool = False, allowed: set[str] | N
                 input_schema=augment_tool_input_schema(tool, cid),
             )
             tools.append(tool_entry)
-            rest_endpoints.append({
+            example_body = dict(tool["example"]) if isinstance(tool.get("example"), dict) else None
+            if has_files:
+                file_map = {spec["field"]: (["<file_id>"] if spec.get("multiple") else "<file_id>") for spec in specs}
+                example_body = {**(example_body or {}), "input_files": file_map}
+                if first_file_example is None:
+                    first_file_example = (tool["name"], file_map)
+            endpoint_entry: dict[str, Any] = {
                 "method": "POST",
                 "path": f"/v1/capabilities/{cid}/{tool['name']}",
                 "summary": tool["description"],
                 "content_type": "multipart/form-data | application/json" if has_files else "application/json",
-                "example_body": tool["example"],
-            })
+                "example_body": example_body,
+            }
+            if has_files:
+                endpoint_entry["file_fields"] = [spec["field"] for spec in specs]
+            rest_endpoints.append(endpoint_entry)
         notes = list(manifest["notes"])
         if has_binary_inputs:
             rest_endpoints.insert(0, {
@@ -318,10 +358,25 @@ def catalog(db: Session, *, include_offline: bool = False, allowed: set[str] | N
                 "summary": "预上传二进制输入文件（视频/音频/文档等），返回 file_id 供 REST JSON 或 MCP 调用引用",
                 "content_type": "multipart/form-data",
             })
+            input_limit = files.format_size_label(files.max_input_bytes())
+            inline_limit = files.format_size_label(files.max_inline_input_bytes())
+            artifact_limit = files.format_size_label(files.max_artifact_bytes())
+            example_snippet = (
+                f"（例如调用 {first_file_example[0]} 时传 {json.dumps({'input_files': first_file_example[1]}, ensure_ascii=False)}）"
+                if first_file_example
+                else ""
+            )
             notes.append(
                 f"支持二进制文件输入：REST 可直接对工具接口发送 multipart/form-data，或先调用 POST /v1/capabilities/{cid}/input-files "
-                f"预上传获取 file_id 后在 JSON / MCP 的 input_files 中引用；单文件上限 {files.max_input_bytes() // (1024 * 1024)} MiB，"
-                f"小文件亦可在 input_files 中内联 content_base64（解码上限 {files.max_inline_input_bytes() // (1024 * 1024)} MiB）。"
+                f"预上传获取 file_id 后在 JSON / MCP 的 input_files 中按工具声明字段名引用{example_snippet}；"
+                f"单文件输入/输出上限均为 {input_limit} / {artifact_limit}，"
+                f"小文件亦可在 input_files 中内联 content_base64（解码上限 {inline_limit}）。"
+            )
+        if has_binary_inputs or max_timeout > 20:
+            recommended_timeout = max(30, max_timeout + 15)
+            notes.append(
+                f"大文件上传或产物回传耗时较长，建议消费端与反代将读超时设为 ≥ {recommended_timeout} 秒；"
+                "若返回 HTTP 504 表示网关超时，请避免无退避高频重试。"
             )
         rows.append({
             "capability_id": cid, "name": service.name, "description": manifest["description"],
@@ -357,6 +412,25 @@ def service_accepts_input_files(capability_id: str) -> str:
         if not any(tool.get("input_files") for tool in tools):
             raise CapabilityError("该外部服务未声明文件输入", 422, "invalid_request")
         return service_id
+
+
+def service_input_file_usage(service_id: str, file_id: str) -> dict[str, Any]:
+    with get_session_factory()() as db:
+        service = db.get(ExternalMcpService, service_id)
+        if service is None or service.deleted_at or not service.manifest:
+            return {}
+        usage: dict[str, Any] = {}
+        for tool in json.loads(service.manifest).get("tools") or []:
+            specs = tool.get("input_files") or []
+            if not specs:
+                continue
+            usage[tool["name"]] = {
+                "input_files": {
+                    spec["field"]: ([file_id] if spec.get("multiple") else file_id)
+                    for spec in specs
+                }
+            }
+        return usage
 
 
 def max_json_body_bytes() -> int:
@@ -425,6 +499,65 @@ def has_worker(db: Session, service_id: str, revision: str, now) -> bool:
     ).limit(1)) is not None
 
 
+_DATA_URI_RE = re.compile(r"^data:([^;,]+)?(?:;[^,]*)?;base64,(.*)$", re.IGNORECASE | re.DOTALL)
+
+
+def _looks_like_file_ref(value: Any) -> bool:
+    if isinstance(value, str):
+        return bool(re.fullmatch(files.ID_PATTERN, value))
+    if isinstance(value, dict):
+        if isinstance(value.get("content_base64"), str):
+            return True
+        return bool(isinstance(value.get("file_id"), str) and re.fullmatch(files.ID_PATTERN, value["file_id"]))
+    if isinstance(value, list) and value:
+        return all(_looks_like_file_ref(item) for item in value)
+    return False
+
+
+def _extract_and_normalize_input_files(tool: dict, args: dict[str, Any]) -> Any:
+    """Safely normalize unambiguous AI-agent file-reference patterns while keeping multi-field tools strict."""
+    specs_list = tool.get("input_files") or []
+    if not specs_list:
+        return None
+    raw = args.pop("input_files", None)
+    specs = {spec["field"]: spec for spec in specs_list}
+    schema_props = (tool.get("input_schema") or {}).get("properties")
+    declared_arg_keys = set(schema_props.keys()) if isinstance(schema_props, dict) else set()
+
+    # For unambiguous single-file-field tools, lift top-level <field> or file_id when input_files is omitted.
+    if raw is None and len(specs_list) == 1:
+        only_field = specs_list[0]["field"]
+        for candidate in (only_field, "file_id", "file"):
+            if candidate not in declared_arg_keys and candidate in args and _looks_like_file_ref(args[candidate]):
+                raw = {only_field: args.pop(candidate)}
+                break
+
+    if raw is None:
+        return None
+
+    if len(specs_list) == 1:
+        only_field = specs_list[0]["field"]
+        # Bare file_id string or list -> bind to the sole declared field.
+        if isinstance(raw, str | list):
+            return {only_field: raw}
+        if isinstance(raw, dict):
+            # Inline base64 object passed directly as input_files={filename, content_base64}
+            if "content_base64" in raw and only_field not in raw:
+                return {only_field: raw}
+            # Upload response object pasted directly as input_files={file_id, filename, ...}
+            if isinstance(raw.get("file_id"), str) and only_field not in raw:
+                extra_keys = set(raw.keys()) - {"file_id", "filename", "content_type", "size_bytes", "expires_at", "usage"}
+                if not extra_keys:
+                    return {only_field: raw["file_id"]}
+            # Common AI alias: input_files={"file": "<id>"} when the single field is e.g. "audio"
+            if set(raw.keys()) == {"file"} and only_field != "file":
+                return {only_field: raw["file"]}
+    # Multi-field tool where caller passed valid fields at top level? Never guess across multiple fields.
+    if isinstance(raw, dict) and set(raw.keys()) <= set(specs.keys()):
+        return raw
+    return raw
+
+
 def _bind_input_files(
     db: Session,
     *,
@@ -443,12 +576,18 @@ def _bind_input_files(
             raise CapabilityError("该工具不支持上传文件", 422, "invalid_request")
         return [], []
     specs = {spec["field"]: spec for spec in specs_list}
+    allowed_fields = list(specs.keys())
+    example_map = {s["field"]: (["<file_id>"] if s.get("multiple") else "<file_id>") for s in specs_list}
+    example_json = json.dumps({"input_files": example_map}, ensure_ascii=False)
+    upload_endpoint = f"POST /v1/capabilities/{PREFIX}{service_id}/input-files"
     grouped: dict[str, list[dict[str, Any]]] = {field: [] for field in specs}
     created_ids: list[str] = []
     used_storage = files.total_storage_used(db)
     quota = files.storage_quota_bytes()
     global_max = files.max_input_bytes()
     inline_max = files.max_inline_input_bytes()
+    global_max_label = files.format_size_label(global_max)
+    inline_max_label = files.format_size_label(inline_max)
 
     def _check_spec(field: str, content_type: str, size_bytes: int) -> None:
         spec = specs[field]
@@ -456,9 +595,14 @@ def _bind_input_files(
         if size_bytes <= 0:
             raise CapabilityError(f"文件字段 {field} 内容不能为空", 422, "invalid_request")
         if size_bytes > limit:
-            raise CapabilityError(f"文件字段 {field} 超过大小上限", 413, "payload_too_large")
+            raise CapabilityError(
+                f"文件字段 {field} 超过大小上限（{files.format_size_label(limit)}）", 413, "payload_too_large"
+            )
         if not files.mime_matches(content_type, spec.get("accept") or []):
-            raise CapabilityError(f"文件字段 {field} 不支持类型 {content_type}", 422, "invalid_request")
+            allowed_mimes = ", ".join(spec.get("accept") or [])
+            raise CapabilityError(
+                f"文件字段 {field} 不支持类型 {content_type}（允许：{allowed_mimes}）", 422, "invalid_request"
+            )
 
     def _entry(field: str, row: ExternalMcpInputFile) -> dict[str, Any]:
         return {
@@ -474,7 +618,11 @@ def _bind_input_files(
         field = item.get("field")
         file_id = item.get("file_id")
         if field not in specs or not isinstance(file_id, str):
-            raise CapabilityError("上传的文件字段未在工具清单中声明", 422, "invalid_request")
+            raise CapabilityError(
+                f"上传的文件字段未在工具清单中声明；允许字段: {json.dumps(allowed_fields, ensure_ascii=False)}",
+                422,
+                "invalid_request",
+            )
         row = db.get(ExternalMcpInputFile, file_id)
         if row is None or row.service_id != service_id or row.call_id != call_id or not files.input_file_path(row.id).is_file():
             raise CapabilityError("上传的临时文件不可用", 422, "invalid_request")
@@ -486,21 +634,38 @@ def _bind_input_files(
 
     if raw_input_files is not None:
         if not isinstance(raw_input_files, dict):
-            raise CapabilityError("input_files 必须是对象", 422, "invalid_request")
+            raise CapabilityError(
+                f"input_files 必须是对象；允许字段: {json.dumps(allowed_fields, ensure_ascii=False)}，"
+                f"预上传引用格式为 {example_json}",
+                422,
+                "invalid_request",
+            )
         for field, value in raw_input_files.items():
             if field not in specs:
-                raise CapabilityError(f"未知文件字段: {field}", 422, "invalid_request")
+                raise CapabilityError(
+                    f"未知文件字段: {field}；允许字段: {json.dumps(allowed_fields, ensure_ascii=False)}，"
+                    f"预上传引用格式为 {example_json}",
+                    422,
+                    "invalid_request",
+                )
             spec = specs[field]
             if isinstance(value, list):
                 if not spec.get("multiple"):
-                    raise CapabilityError(f"文件字段 {field} 不支持多文件数组", 422, "invalid_request")
+                    raise CapabilityError(f"文件字段 {field} 不支持多文件数组，请直接传单个 file_id 字符串", 422, "invalid_request")
                 items = value
             else:
                 items = [value]
             for entry in items:
+                # Gracefully unwrap full upload response objects like {"file_id": "...", "filename": "..."}
+                if isinstance(entry, dict) and isinstance(entry.get("file_id"), str) and "content_base64" not in entry:
+                    entry = entry["file_id"]
                 if isinstance(entry, str):
                     if not re.fullmatch(files.ID_PATTERN, entry):
-                        raise CapabilityError(f"文件字段 {field} 的 file_id 无效", 422, "invalid_request")
+                        raise CapabilityError(
+                            f"文件字段 {field} 的 file_id 无效；请先通过 {upload_endpoint} 上传文件获取 32 位十六进制 file_id",
+                            422,
+                            "invalid_request",
+                        )
                     row = db.get(ExternalMcpInputFile, entry)
                     if (
                         row is None
@@ -519,17 +684,40 @@ def _bind_input_files(
                 elif isinstance(entry, dict):
                     encoded_b64 = entry.get("content_base64")
                     if not isinstance(encoded_b64, str) or not encoded_b64:
-                        raise CapabilityError(f"文件字段 {field} 缺少有效的 content_base64", 422, "invalid_request")
-                    if len(encoded_b64) > int(inline_max * 4 / 3) + 16:
-                        raise CapabilityError(f"文件字段 {field} 内联文件超过大小上限，请改用 multipart 或预上传接口", 413, "payload_too_large")
+                        raise CapabilityError(
+                            f"文件字段 {field} 缺少有效的 content_base64（大文件请改用 {upload_endpoint} 预上传并传 file_id 字符串）",
+                            422,
+                            "invalid_request",
+                        )
+                    inferred_mime: str | None = None
+                    uri_match = _DATA_URI_RE.match(encoded_b64.strip())
+                    if uri_match:
+                        inferred_mime = uri_match.group(1)
+                        encoded_b64 = uri_match.group(2)
+                    compact_b64 = "".join(encoded_b64.split())
+                    if len(compact_b64) > int(inline_max * 4 / 3) + 16:
+                        raise CapabilityError(
+                            f"文件字段 {field} 内联 Base64 超过 {inline_max_label} 上限；"
+                            f"大文件（上限 {global_max_label}）请先调用 {upload_endpoint} 预上传获取 file_id，"
+                            f"再以 {example_json} 传入，或直接使用 REST multipart/form-data",
+                            413,
+                            "payload_too_large",
+                        )
                     try:
-                        raw_bytes = base64.b64decode(encoded_b64, validate=True)
+                        raw_bytes = base64.b64decode(compact_b64, validate=True)
                     except (ValueError, binascii.Error):
                         raise CapabilityError(f"文件字段 {field} 的 content_base64 无效", 422, "invalid_request") from None
                     if len(raw_bytes) > inline_max:
-                        raise CapabilityError(f"文件字段 {field} 内联文件超过大小上限，请改用 multipart 或预上传接口", 413, "payload_too_large")
+                        raise CapabilityError(
+                            f"文件字段 {field} 内联 Base64 超过 {inline_max_label} 上限；"
+                            f"大文件（上限 {global_max_label}）请先调用 {upload_endpoint} 预上传获取 file_id，"
+                            f"再以 {example_json} 传入，或直接使用 REST multipart/form-data",
+                            413,
+                            "payload_too_large",
+                        )
                     filename = files.sanitize_filename(entry.get("filename") if isinstance(entry.get("filename"), str) else None)
-                    ctype = files.normalize_content_type(entry.get("content_type") if isinstance(entry.get("content_type"), str) else None)
+                    raw_ctype = entry.get("content_type") if isinstance(entry.get("content_type"), str) and entry.get("content_type") else inferred_mime
+                    ctype = files.normalize_content_type(raw_ctype)
                     _check_spec(field, ctype, len(raw_bytes))
                     if used_storage + len(raw_bytes) > quota:
                         raise CapabilityError("临时文件存储已达上限", 429, "artifact_storage_limit")
@@ -552,14 +740,23 @@ def _bind_input_files(
                     db.add(row)
                     grouped[field].append(_entry(field, row))
                 else:
-                    raise CapabilityError(f"文件字段 {field} 格式无效，请传 file_id 或内联文件对象", 422, "invalid_request")
+                    raise CapabilityError(
+                        f"文件字段 {field} 格式无效；请传预上传 file_id 字符串（格式 {example_json}）或内联 Base64 对象",
+                        422,
+                        "invalid_request",
+                    )
 
     bound: list[dict[str, Any]] = []
     for spec in specs_list:
         field = spec["field"]
         items = grouped[field]
         if spec.get("required") and not items:
-            raise CapabilityError(f"缺少必填输入文件: {field}", 422, "invalid_request")
+            raise CapabilityError(
+                f"缺少必填输入文件: {field}；请先调用 {upload_endpoint} 预上传后以 {example_json} 传入，"
+                f"或在 REST multipart/form-data 中使用字段 {field}",
+                422,
+                "invalid_request",
+            )
         if not spec.get("multiple") and len(items) > 1:
             raise CapabilityError(f"文件字段 {field} 仅支持单个文件", 422, "invalid_request")
         bound.extend(items)
@@ -589,7 +786,7 @@ def enqueue(
             if tool is None:
                 raise CapabilityError("外部工具不存在", 404, "not_found")
             args = dict(arguments)
-            raw_input_files = args.pop("input_files", None) if tool.get("input_files") else None
+            raw_input_files = _extract_and_normalize_input_files(tool, args)
             try:
                 body = bounded_json(args)
             except HTTPException as exc:
@@ -630,7 +827,7 @@ def enqueue(
         raise
 
 
-def poll_result(call_id: str, service_id: str, revision: str, deadline) -> dict | None:
+def poll_result(call_id: str, service_id: str, revision: str, deadline) -> tuple[dict | None, str | None]:
     with get_session_factory()() as db:
         call = db.get(ExternalMcpCall, call_id)
         if call is not None and call.state == "done" and call.result is not None:
@@ -641,7 +838,7 @@ def poll_result(call_id: str, service_id: str, revision: str, deadline) -> dict 
                 raise CapabilityError(error["message"], http_status, error["type"])
             ids = result.get("artifact_ids", [])
             if not ids:
-                return result["result"]
+                return result["result"], call.progress
             base = files.public_base()
             artifacts = []
             for identifier in ids:
@@ -650,7 +847,7 @@ def poll_result(call_id: str, service_id: str, revision: str, deadline) -> dict 
                         or artifact.state != "published" or artifact.expires_at <= utcnow()):
                     raise CapabilityError("外部工具文件不可用", 502, "external_error")
                 artifacts.append(files.delivery_metadata(artifact, base))
-            return files.ArtifactResult(result["result"], artifacts)
+            return files.ArtifactResult(result["result"], artifacts), call.progress
         now = utcnow()
         if now >= deadline:
             raise CapabilityError("外部工具调用超时", 504, "timeout")
@@ -660,7 +857,7 @@ def poll_result(call_id: str, service_id: str, revision: str, deadline) -> dict 
             ExternalMcpInstance.service_id == service_id, ExternalMcpInstance.epoch == call.epoch,
         )) is None:
             raise CapabilityError("接单实例已离线", 503, "service_offline")
-        return None
+        return None, call.progress
 
 
 def cancel(call_id: str) -> None:
@@ -680,6 +877,7 @@ async def invoke(
     mcp_key_id: int | None = None,
     prebound_inputs: list[dict[str, Any]] | None = None,
     call_id: str | None = None,
+    on_progress: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
 ) -> dict:
     call_id = call_id or secrets.token_hex(16)
     submitted = asyncio.create_task(asyncio.to_thread(
@@ -702,9 +900,14 @@ async def invoke(
             await asyncio.to_thread(cancel, call_id)
         raise
     delivered = False
+    last_progress: str | None = None
     try:
         while True:
-            result = await asyncio.to_thread(poll_result, call_id, service_id, revision, deadline)
+            result, progress_raw = await asyncio.to_thread(poll_result, call_id, service_id, revision, deadline)
+            if on_progress is not None and progress_raw and progress_raw != last_progress:
+                last_progress = progress_raw
+                with suppress(Exception):
+                    await on_progress(json.loads(progress_raw))
             if result is not None:
                 delivered = True
                 return result

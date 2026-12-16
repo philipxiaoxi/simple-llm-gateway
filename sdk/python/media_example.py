@@ -38,8 +38,10 @@ worker = Worker(
 async def inspect_media(language: str = "zh") -> dict:
     media = worker.input_file("media")
     assert media is not None
+    await worker.report_progress(0.1, total=1.0, message="正在下载输入文件")
     # 流式下载到临时文件（函数结束后自动清理；若用于异步长任务，可传 dest="path/to/save" 保留文件）
     local_path = await worker.download_input(media)
+    await worker.report_progress(0.6, total=1.0, message="正在分析媒体内容")
     digest = hashlib.sha256()
     with local_path.open("rb") as stream:
         while chunk := stream.read(64 * 1024):
@@ -53,6 +55,7 @@ async def inspect_media(language: str = "zh") -> dict:
         f"- SHA-256：`{sha256}`\n"
     ).encode()
     await worker.upload_bytes(report, filename="report.md", content_type="text/markdown")
+    await worker.report_progress(1.0, total=1.0, message="处理完成")
     return {
         "language": language,
         "filename": media.filename,

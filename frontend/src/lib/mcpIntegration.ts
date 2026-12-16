@@ -4,6 +4,7 @@ export type IntegrationRestEndpoint = {
   summary?: string
   content_type?: string
   example_body?: Record<string, unknown> | null
+  file_fields?: string[]
 }
 
 export type IntegrationTool = {
@@ -250,21 +251,49 @@ export function buildCapabilitySkill(input: IntegrationInput, capabilityId: stri
   lines.push('1. 把上面的 Base URL 与 Bearer 密钥配置到 HTTP 工具或代码中。')
   lines.push('2. 按「REST 接口」选择路径，请求体为 JSON，字段见「工具与参数」的请求参数表。')
   lines.push('3. 解析响应结果；失败时读取错误体的 message 并重试。')
-  const example = endpoints[0]
-  if (example) {
-    const isMultipart = example.content_type?.includes('multipart/form-data')
+  const uploadEndpoint = endpoints.find((endpoint) => endpoint.path.endsWith('/input-files'))
+  const toolEndpoint = endpoints.find((endpoint) => !endpoint.path.endsWith('/input-files')) || endpoints[0]
+  if (uploadEndpoint && toolEndpoint && toolEndpoint.file_fields?.length) {
+    const primaryField = toolEndpoint.file_fields[0]
+    const exampleBody = toolEndpoint.example_body || { input_files: { [primaryField]: '<file_id>' } }
+    const jsonWithFileId = JSON.stringify(exampleBody)
+      .replaceAll("'", "'\\''")
+      .replaceAll('"<file_id>"', '"\'"$FILE_ID"\'"')
+    lines.push(
+      '',
+      '示例（方式 A：单次 multipart 直接上传；大文件/产物建议调大 `--max-time`）：',
+      '```bash',
+      `curl -sS --max-time 60 -X ${toolEndpoint.method} "${input.restBaseUrl}${toolEndpoint.path}" \\`,
+      `  -H "Authorization: Bearer ${input.keyValue}" \\`,
+      `  -F "${primaryField}=@/path/to/file"`,
+      '```',
+      '',
+      '示例（方式 B：先预上传获取 `file_id`，再用 JSON/MCP 传 `input_files` 引用，单文件上限 1 GiB）：',
+      '```bash',
+      `FILE_ID=$(curl -sS -X POST "${input.restBaseUrl}${uploadEndpoint.path}" \\`,
+      `  -H "Authorization: Bearer ${input.keyValue}" \\`,
+      '  -F "file=@/path/to/file" | python3 -c "import sys,json; print(json.load(sys.stdin)[\'file_id\'])")',
+      `curl -sS --max-time 60 -X ${toolEndpoint.method} "${input.restBaseUrl}${toolEndpoint.path}" \\`,
+      `  -H "Authorization: Bearer ${input.keyValue}" \\`,
+      '  -H "Content-Type: application/json" \\',
+      `  -d '${jsonWithFileId}'`,
+      '```',
+    )
+  } else if (toolEndpoint) {
+    const isMultipart = toolEndpoint.content_type?.includes('multipart/form-data')
+    const field = toolEndpoint.file_fields?.[0] || 'file'
     lines.push(
       '',
       '示例：',
       '```bash',
-      `curl -sS -X ${example.method} "${input.restBaseUrl}${example.path}" \\`,
+      `curl -sS -X ${toolEndpoint.method} "${input.restBaseUrl}${toolEndpoint.path}" \\`,
       `  -H "Authorization: Bearer ${input.keyValue}" \\`,
       ...(isMultipart
-        ? ['  -F "file=@/path/to/file"']
+        ? [`  -F "${field}=@/path/to/file"`]
         : [
             '  -H "Content-Type: application/json" \\',
-            example.example_body
-              ? `  -d '${JSON.stringify(example.example_body).replaceAll("'", "'\\''")}'`
+            toolEndpoint.example_body
+              ? `  -d '${JSON.stringify(toolEndpoint.example_body).replaceAll("'", "'\\''")}'`
               : "  -d '<按请求参数表填写 JSON>'",
           ]),
       '```',

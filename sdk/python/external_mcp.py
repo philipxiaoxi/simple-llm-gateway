@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import inspect
 import logging
 import random
 import tempfile
 import uuid
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,6 +29,14 @@ class InputFile(NamedTuple):
     size_bytes: int
     download_path: str
     expires_at: str
+
+
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        while chunk := stream.read(256 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 class Worker:
@@ -55,9 +64,16 @@ class Worker:
 
     async def _request(self, client, method, path, *, registration=False, **kwargs):
         token = self.credential if registration else self.lease["lease_token"]
-        response = await client.request(method, self.url + path, headers={"Authorization": "Bearer " + token}, **kwargs)
-        response.raise_for_status()
-        return response.json() if response.status_code != 204 else None
+        headers = {"Authorization": "Bearer " + token}
+        for attempt in range(2):
+            try:
+                response = await client.request(method, self.url + path, headers=headers, **kwargs)
+                response.raise_for_status()
+                return response.json() if response.status_code != 204 else None
+            except httpx.RemoteProtocolError:
+                # Reverse proxies often close idle HTTP/1.1 keep-alive connections; retry once on a fresh socket.
+                if attempt:
+                    raise
 
     def _require_context(self) -> tuple[Any, str, dict, list[str], list[InputFile], list[tempfile.TemporaryDirectory]]:
         context = self._call_context.get()
@@ -130,54 +146,134 @@ class Worker:
                 buf.extend(chunk)
         return bytes(buf)
 
+    async def report_progress(self, progress: float, *, total: float | None = None, message: str = "") -> None:
+        """Report best-effort progress for the current tool call (forwarded to MCP notifications/progress)."""
+        client, root, call, _, _, _ = self._require_context()
+        payload: dict[str, Any] = {"dispatch_id": call["dispatch_id"], "progress": float(progress)}
+        if total is not None:
+            payload["total"] = float(total)
+        if message:
+            payload["message"] = str(message)[:500]
+        # Progress updates are best-effort and must never abort an in-flight tool execution.
+        with suppress(httpx.HTTPError, TimeoutError):
+            await self._request(client, "POST", root + f"/calls/{call['call_id']}/progress", json=payload)
+
+    async def _reserve_artifact(self, client, root, call, *, filename: str, content_type: str, size: int, sha256: str) -> dict:
+        path = root + f"/calls/{call['call_id']}/artifacts"
+        payload = {
+            "dispatch_id": call["dispatch_id"],
+            "filename": filename,
+            "content_type": content_type,
+            "size_bytes": size,
+            "sha256": sha256,
+        }
+        try:
+            return await self._request(client, "POST", path, json=payload)
+        except httpx.HTTPStatusError as exc:
+            # Backwards compatibility with older gateways that do not accept `sha256`.
+            if exc.response.status_code == 422:
+                payload.pop("sha256", None)
+                return await self._request(client, "POST", path, json=payload)
+            raise
+
     async def upload_file(self, path: str | Path, *, filename: str | None = None,
                           content_type: str = "application/octet-stream") -> str:
-        """Upload a local file and attach it to the current successful tool result."""
+        """Upload a local file and attach it to the current successful tool result (deduplicated by sha256)."""
         client, root, call, artifacts, _, _ = self._require_context()
         source = Path(path)
         size = source.stat().st_size
-        slot = await self._request(client, "POST", root + f"/calls/{call['call_id']}/artifacts", json={
-            "dispatch_id": call["dispatch_id"], "filename": filename or source.name,
-            "content_type": content_type, "size_bytes": size,
-        })
-        with source.open("rb") as stream:
-            async def chunks():
-                while chunk := await asyncio.to_thread(stream.read, 64 * 1024):
-                    yield chunk
+        sha256 = await asyncio.to_thread(_file_sha256, source)
+        slot = await self._reserve_artifact(
+            client, root, call, filename=filename or source.name, content_type=content_type, size=size, sha256=sha256
+        )
+        if not slot.get("reused"):
+            for attempt in range(2):
+                try:
+                    with source.open("rb") as stream:
+                        async def chunks(s=stream):
+                            while chunk := await asyncio.to_thread(s.read, 64 * 1024):
+                                yield chunk
 
-            response = await client.put(slot["upload_url"], content=chunks(), timeout=None, headers={
-                "Authorization": "Bearer " + slot["upload_token"], "Content-Length": str(size),
-                "Content-Type": "application/octet-stream",
-            })
-            response.raise_for_status()
+                        response = await client.put(slot["upload_url"], content=chunks(), timeout=None, headers={
+                            "Authorization": "Bearer " + slot["upload_token"], "Content-Length": str(size),
+                            "Content-Type": "application/octet-stream",
+                        })
+                        response.raise_for_status()
+                    break
+                except httpx.RemoteProtocolError:
+                    if attempt:
+                        raise
         artifacts.append(slot["artifact_id"])
         return slot["artifact_id"]
 
     async def upload_bytes(self, data: bytes | bytearray | memoryview, *, filename: str,
                            content_type: str = "application/octet-stream") -> str:
-        """Upload raw bytes and attach them to the current successful tool result."""
+        """Upload raw bytes and attach them to the current successful tool result (deduplicated by sha256)."""
         client, root, call, artifacts, _, _ = self._require_context()
         raw = bytes(data)
-        slot = await self._request(client, "POST", root + f"/calls/{call['call_id']}/artifacts", json={
-            "dispatch_id": call["dispatch_id"], "filename": filename,
-            "content_type": content_type, "size_bytes": len(raw),
-        })
-        response = await client.put(slot["upload_url"], content=raw, timeout=None, headers={
-            "Authorization": "Bearer " + slot["upload_token"], "Content-Length": str(len(raw)),
-            "Content-Type": "application/octet-stream",
-        })
-        response.raise_for_status()
+        sha256 = hashlib.sha256(raw).hexdigest()
+        slot = await self._reserve_artifact(
+            client, root, call, filename=filename, content_type=content_type, size=len(raw), sha256=sha256
+        )
+        if not slot.get("reused"):
+            for attempt in range(2):
+                try:
+                    response = await client.put(slot["upload_url"], content=raw, timeout=None, headers={
+                        "Authorization": "Bearer " + slot["upload_token"], "Content-Length": str(len(raw)),
+                        "Content-Type": "application/octet-stream",
+                    })
+                    response.raise_for_status()
+                    break
+                except httpx.RemoteProtocolError:
+                    if attempt:
+                        raise
         artifacts.append(slot["artifact_id"])
         return slot["artifact_id"]
 
     async def _heartbeat(self, client, root):
+        failures = 0
         while True:
             await asyncio.sleep(self.lease["heartbeat_seconds"])
-            self.lease = await self._request(client, "PUT", root + "/lease")
+            try:
+                self.lease = await self._request(client, "PUT", root + "/lease")
+                failures = 0
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code in {401, 410} or exc.response.status_code < 500:
+                    raise
+                failures += 1
+                if failures >= 3:
+                    raise
+                logger.warning("Heartbeat transient HTTP %s (%s/3); retrying without cancelling active work", exc.response.status_code, failures)
+                await asyncio.sleep(min(4.0, float(failures)))
+            except httpx.TransportError as exc:
+                failures += 1
+                if failures >= 3:
+                    raise
+                logger.warning("Heartbeat transient transport error (%s/3): %s; retrying", failures, type(exc).__name__)
+                await asyncio.sleep(min(4.0, float(failures)))
 
     async def _work(self, client, root):
+        claim_failures = 0
         while True:
-            call = await self._request(client, "POST", root + "/claims")
+            try:
+                call = await self._request(client, "POST", root + "/claims")
+                claim_failures = 0
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code in {401, 410} or exc.response.status_code < 500:
+                    raise
+                claim_failures += 1
+                if claim_failures >= 3:
+                    raise
+                logger.warning("Claim transient HTTP %s (%s/3); retrying", exc.response.status_code, claim_failures)
+                await asyncio.sleep(min(2.0, 0.5 * claim_failures))
+                continue
+            except httpx.TransportError as exc:
+                claim_failures += 1
+                if claim_failures >= 3:
+                    raise
+                logger.warning("Claim transient transport error (%s/3): %s; retrying", claim_failures, type(exc).__name__)
+                await asyncio.sleep(min(2.0, 0.5 * claim_failures))
+                continue
             if call is None:
                 continue
             report: dict = {"dispatch_id": call["dispatch_id"]}
@@ -222,16 +318,20 @@ class Worker:
                 for temp_dir in temp_dirs:
                     temp_dir.cleanup()
             path = root + f"/calls/{call['call_id']}/result"
-            for attempt in range(2):
+            for attempt in range(3):
                 try:
                     await self._request(client, "PUT", path, json=report)
                     break
                 except httpx.TransportError:
-                    if attempt:
+                    if attempt == 2:
                         raise
+                    await asyncio.sleep(0.5 * (attempt + 1))
                 except httpx.HTTPStatusError as exc:
                     if exc.response.status_code == 410 and exc.response.json().get("detail", {}).get("error", {}).get("type") == "call_finished":
                         break
+                    if exc.response.status_code >= 500 and attempt < 2:
+                        await asyncio.sleep(0.5 * (attempt + 1))
+                        continue
                     raise
 
     async def run(self):
@@ -240,7 +340,8 @@ class Worker:
                     "version": self.version, "description": self.description,
                     "tools": [definition for definition, _ in self.tools.values()]}
         delay = 1.0
-        async with httpx.AsyncClient(timeout=25, follow_redirects=False) as client:
+        limits = httpx.Limits(keepalive_expiry=4.0, max_connections=20, max_keepalive_connections=10)
+        async with httpx.AsyncClient(timeout=25, follow_redirects=False, limits=limits) as client:
             try:
                 while True:
                     tasks = []

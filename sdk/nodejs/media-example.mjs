@@ -28,10 +28,12 @@ worker.tool({
   returns: '返回文件元信息、SHA-256 及 Markdown 报告下载链接。',
   timeout_seconds: 120,
   side_effects: false,
-}, async ({ language = 'zh' }, { inputFile, downloadInputToFile, uploadFile }) => {
+}, async ({ language = 'zh' }, { inputFile, downloadInputToFile, reportProgress, uploadFile }) => {
   const media = inputFile('media')
+  await reportProgress(0.1, { total: 1, message: '正在下载输入文件' })
   // 流式落盘到临时目录（调用结束后自动清理；若用于异步长任务，可传自定义路径保留）
   const localPath = await downloadInputToFile(media)
+  await reportProgress(0.6, { total: 1, message: '正在分析媒体内容' })
   const hash = createHash('sha256')
   for await (const chunk of createReadStream(localPath)) {
     hash.update(chunk)
@@ -46,6 +48,7 @@ worker.tool({
     'utf8',
   )
   await uploadFile(report, { filename: 'report.md', contentType: 'text/markdown' })
+  await reportProgress(1, { total: 1, message: '处理完成' })
   return {
     language,
     filename: media.filename,

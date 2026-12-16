@@ -24,7 +24,10 @@ export MCP_PLATFORM_URL=https://gateway.example.com
 - **Python**：在 `async def` 处理器内用 `media = worker.input_file("media")` 获取文件信息，再用 `path = await worker.download_input(media)` 流式落盘（默认自动建临时目录并在调用结束后自动清理；若要交给后台长任务异步处理，传 `dest="path/to/save"` 即可保留），或用 `await worker.read_input_bytes(media)` / `async with worker.stream_input(media)` 读取。完整示例见 `python/media_example.py`。
 - **Node.js**：从处理器第二个参数取 `{ inputFile, inputFiles, downloadInput, downloadInputToFile }`，调用 `const localPath = await downloadInputToFile(inputFile('media'))` 流式落盘，或用 `await downloadInput(media)` 拿到原生 Fetch `Response` 流。完整示例见 `nodejs/media-example.mjs`。
 
-**交付文件**：在 Python 的 `async def` 工具处理器中调用 `await worker.upload_file(pptx_path, content_type="application/vnd.openxmlformats-officedocument.presentationml.presentation")`（内存字节可直接调用 `await worker.upload_bytes(data, filename="report.md", content_type="text/markdown")`）。在 Node.js 处理器中，从第二个参数取 `uploadFile`，调用 `await uploadFile(await openAsBlob(pptxPath), { filename: 'slides.pptx', contentType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' })`（`openAsBlob` 从 `node:fs` 导入，也可直接传 `Buffer` / `Uint8Array`）。然后照常返回业务 JSON；SDK 会自动随成功结果上报文件 ID，网关再生成下载链接。具体限制见[文件交付协议](../external-mcp-services.md#可选交付文件pptxpdf-等)。
+**交付文件与进度上报**：
+- 在 Python 的 `async def` 工具处理器中调用 `await worker.upload_file(pptx_path, content_type="…")` 或 `await worker.upload_bytes(data, filename="report.md", content_type="text/markdown")`；在 Node.js 处理器中调用 `await uploadFile(data, { filename, contentType })`。SDK 会自动计算 `sha256` 参与同服务有效期内去重复用（命中复用时直接跳过重复上传），输入与输出单文件默认上限均为 **1 GiB**。
+- 长耗时推理任务可随时调用 `await worker.report_progress(0.5, total=1.0, message="正在处理…")`（Node.js：`await reportProgress(0.5, { total: 1, message: '正在处理…' })`）；当 MCP 客户端携带 `progressToken` 时网关自动透传标准 `notifications/progress`。
+- SDK 内置短连接保活（`keepalive_expiry=4.0`）、`RemoteProtocolError` 自动重试，且心跳与空闲领单的瞬时网络错误在内部退避重试，不会误杀正在执行的活跃任务。具体限制见[文件交付协议](../external-mcp-services.md#可选交付文件pptxpdf音视频等)。
 
 `MCP_PLATFORM_URL` 是平台基地址，不带 `/mcp` 或 `/v1` 后缀；本机开发允许 `http://127.0.0.1:8000`。Caddy/Nginx 等生产代理需保留 `Authorization` 请求头、将 `/v1/external-mcp/` 转发至后端，并允许至少 25 秒读取超时。开发预览若带有 VS Code 登录门禁，不是外部无人值守部署入口。
 

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { createWriteStream } from 'node:fs'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -13,6 +13,21 @@ class PlatformError extends Error {
     this.status = status
     this.code = code
   }
+}
+
+async function computeSha256(data) {
+  const hash = createHash('sha256')
+  if (data instanceof Uint8Array) {
+    hash.update(data)
+    return hash.digest('hex')
+  }
+  if (data instanceof Blob) {
+    for await (const chunk of data.stream()) {
+      hash.update(chunk)
+    }
+    return hash.digest('hex')
+  }
+  throw new TypeError('Use a Blob or Uint8Array for file uploads')
 }
 
 export class Worker {
@@ -56,23 +71,66 @@ export class Worker {
   }
 
   async #heartbeat(root, signal) {
+    let failures = 0
     while (!signal.aborted) {
       await sleep(this.#lease.heartbeat_seconds * 1000, undefined, { signal })
-      this.#lease = await this.#request('PUT', `${root}/lease`, signal)
+      try {
+        this.#lease = await this.#request('PUT', `${root}/lease`, signal)
+        failures = 0
+      } catch (error) {
+        if (signal.aborted) throw error
+        if (error instanceof PlatformError && error.status < 500) throw error
+        failures++
+        if (failures >= 3) throw error
+        console.warn(`External MCP heartbeat transient error (${failures}/3); retrying`)
+        await sleep(Math.min(4000, failures * 1000), undefined, { signal })
+      }
+    }
+  }
+
+  async #reserveArtifact(root, call, signal, payload) {
+    try {
+      return await this.#request('POST', `${root}/calls/${call.call_id}/artifacts`, signal, { body: payload })
+    } catch (error) {
+      // Backwards compatibility with older gateways that do not accept `sha256`.
+      if (error instanceof PlatformError && error.status === 422 && payload.sha256) {
+        const fallback = { ...payload }
+        delete fallback.sha256
+        return this.#request('POST', `${root}/calls/${call.call_id}/artifacts`, signal, { body: fallback })
+      }
+      throw error
     }
   }
 
   async #uploadFile(root, call, signal, data, { filename, contentType = 'application/octet-stream' }) {
     if (!(data instanceof Blob) && !(data instanceof Uint8Array)) throw new TypeError('Use a Blob or Uint8Array for file uploads')
-    const slot = await this.#request('POST', `${root}/calls/${call.call_id}/artifacts`, signal, {
-      body: { dispatch_id: call.dispatch_id, filename, content_type: contentType, size_bytes: data.size ?? data.byteLength },
+    const sha256 = await computeSha256(data)
+    const slot = await this.#reserveArtifact(root, call, signal, {
+      dispatch_id: call.dispatch_id,
+      filename,
+      content_type: contentType,
+      size_bytes: data.size ?? data.byteLength,
+      sha256,
     })
-    const response = await fetch(slot.upload_url, {
-      method: 'PUT', redirect: 'error', signal,
-      headers: { Authorization: `Bearer ${slot.upload_token}`, 'Content-Type': 'application/octet-stream' }, body: data,
-    })
-    if (!response.ok) throw new PlatformError(response.status, 'upload_failed')
+    if (!slot.reused) {
+      const response = await fetch(slot.upload_url, {
+        method: 'PUT', redirect: 'error', signal,
+        headers: { Authorization: `Bearer ${slot.upload_token}`, 'Content-Type': 'application/octet-stream' }, body: data,
+      })
+      if (!response.ok) throw new PlatformError(response.status, 'upload_failed')
+    }
     return slot.artifact_id
+  }
+
+  async #reportProgress(root, call, signal, progress, { total, message = '' } = {}) {
+    const body = { dispatch_id: call.dispatch_id, progress: Number(progress) }
+    if (total !== undefined && total !== null) body.total = Number(total)
+    if (message) body.message = String(message).slice(0, 500)
+    try {
+      await this.#request('POST', `${root}/calls/${call.call_id}/progress`, signal, { body, timeout: 5000 })
+    } catch {
+      // Progress updates are best-effort and must never abort active tool execution.
+    }
   }
 
   async #downloadInput(call, inputs, signal, fileOrId) {
@@ -140,6 +198,7 @@ export class Worker {
             await pipeline(Readable.fromWeb(response.body), createWriteStream(target), { signal: abort })
             return target
           },
+          reportProgress: (progress, options) => this.#reportProgress(root, call, abort, progress, options),
           uploadFile: async (data, options) => {
             const id = await this.#uploadFile(root, call, abort, data, options)
             files.push(id)
@@ -161,18 +220,33 @@ export class Worker {
   }
 
   async #work(root, signal) {
+    let claimFailures = 0
     while (!signal.aborted) {
-      const call = await this.#request('POST', `${root}/claims`, signal)
+      let call
+      try {
+        call = await this.#request('POST', `${root}/claims`, signal)
+        claimFailures = 0
+      } catch (error) {
+        if (signal.aborted) throw error
+        if (error instanceof PlatformError && error.status < 500) throw error
+        claimFailures++
+        if (claimFailures >= 3) throw error
+        console.warn(`External MCP claim transient error (${claimFailures}/3); retrying`)
+        await sleep(Math.min(2000, claimFailures * 500), undefined, { signal })
+        continue
+      }
       if (!call) continue
       const report = { dispatch_id: call.dispatch_id, ...await this.#execute(root, call, signal) }
       const path = `${root}/calls/${call.call_id}/result`
-      for (let attempt = 0; attempt < 2; attempt++) {
+      for (let attempt = 0; attempt < 3; attempt++) {
         try {
           await this.#request('PUT', path, signal, { body: report })
           break
         } catch (error) {
           if (error instanceof PlatformError && error.status === 410 && error.code === 'call_finished') break
-          if (signal.aborted || attempt || error instanceof PlatformError) throw error
+          const transient = !(error instanceof PlatformError) || error.status >= 500
+          if (signal.aborted || attempt === 2 || !transient) throw error
+          await sleep(500 * (attempt + 1), undefined, { signal })
         }
       }
     }

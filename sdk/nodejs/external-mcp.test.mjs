@@ -268,3 +268,89 @@ test('supports multiple inputs, downloadInput stream, explicit dest persistence,
     await rm(outDir, { recursive: true, force: true })
   }
 })
+
+test('survives transient heartbeat 502, skips PUT on sha256 artifact reuse, and reports progress', async () => {
+  const stop = new AbortController()
+  let claimed = false
+  let heartbeatErrors = 0
+  let putUploads = 0
+  let progressUpdates = []
+  let reportedBody = null
+  const errors = []
+  const server = createServer(async (req, res) => {
+    const send = (status, payload) => {
+      res.writeHead(status, { 'Content-Type': 'application/json' })
+      res.end(payload ? JSON.stringify(payload) : '')
+    }
+    try {
+      const chunks = []
+      for await (const chunk of req) chunks.push(chunk)
+      if (req.url.endsWith('/instances')) {
+        send(201, { lease_token: 'lease-resilient', heartbeat_seconds: 0.04 })
+      } else if (req.method === 'PUT' && req.url.endsWith('/lease')) {
+        if (heartbeatErrors < 1) {
+          heartbeatErrors++
+          send(502, { detail: { error: { type: 'bad_gateway' } } })
+        } else {
+          send(200, { lease_token: 'lease-resilient', heartbeat_seconds: 0.04 })
+        }
+      } else if (req.method === 'DELETE') {
+        send(204)
+      } else if (req.url.endsWith('/claims') && !claimed) {
+        claimed = true
+        send(200, {
+          operation: 'gpu_job',
+          arguments: {},
+          dispatch_id: 'dispatch-resilient',
+          call_id: 'call-resilient',
+          deadline_at: new Date(Date.now() + 5000).toISOString(),
+        })
+      } else if (req.method === 'POST' && req.url.endsWith('/progress')) {
+        progressUpdates.push(JSON.parse(Buffer.concat(chunks)))
+        send(204)
+      } else if (req.method === 'POST' && req.url.endsWith('/artifacts')) {
+        const spec = JSON.parse(Buffer.concat(chunks))
+        assert.equal(spec.sha256.length, 64)
+        send(201, { artifact_id: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', reused: true, upload_url: null, upload_token: null })
+      } else if (req.method === 'PUT' && req.url.endsWith('/upload')) {
+        putUploads++
+        send(204)
+      } else if (req.url.endsWith('/result')) {
+        reportedBody = JSON.parse(Buffer.concat(chunks))
+        send(204)
+        stop.abort()
+      } else {
+        send(204)
+      }
+    } catch (error) {
+      errors.push(error)
+      send(500)
+      stop.abort()
+    }
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const worker = new Worker(`http://127.0.0.1:${server.address().port}`, 'fake-registration')
+    worker.tool({ name: 'gpu_job', description: 'GPU', input_schema: { type: 'object' } }, async (_args, { reportProgress, uploadFile }) => {
+      await reportProgress(0.5, { total: 1, message: 'halfway' })
+      await new Promise(resolve => setTimeout(resolve, 120))
+      await uploadFile(Buffer.from('cached-stem'), { filename: 'vocals.wav', contentType: 'audio/wav' })
+      return { done: true }
+    })
+    await worker.run({ signal: AbortSignal.any([stop.signal, AbortSignal.timeout(7000)]) })
+    assert.deepEqual(errors, [])
+    assert.equal(heartbeatErrors, 1)
+    assert.equal(putUploads, 0, 'reused artifact should skip PUT upload')
+    assert.equal(progressUpdates.length, 1)
+    assert.equal(progressUpdates[0].message, 'halfway')
+    assert.deepEqual(reportedBody, {
+      dispatch_id: 'dispatch-resilient',
+      ok: true,
+      result: { done: true },
+      artifact_ids: ['bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'],
+    })
+  } finally {
+    server.closeAllConnections()
+    await new Promise(resolve => server.close(resolve))
+  }
+})

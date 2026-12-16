@@ -10,25 +10,37 @@ from urllib.parse import unquote, urlsplit
 
 import jwt
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from app.config import get_settings
 from app.models import ExternalMcpArtifact, ExternalMcpInputFile
 
 logger = logging.getLogger(__name__)
 ID_PATTERN = r"^[0-9a-f]{32}$"
+SHA256_PATTERN = r"^[0-9a-f]{64}$"
 MIME_PATTERN = r"^[a-zA-Z0-9][a-zA-Z0-9.+_-]*/[a-zA-Z0-9][a-zA-Z0-9.+_-]*$"
 MIME_ACCEPT_PATTERN = r"^[a-zA-Z0-9][a-zA-Z0-9.+_-]*/(\*|[a-zA-Z0-9][a-zA-Z0-9.+_-]*)$"
 _MIME_RE = re.compile(MIME_PATTERN)
 ArtifactId = Annotated[str, Field(pattern=ID_PATTERN)]
 MAX_FILES = 4
 MAX_INPUT_FILES = 8
-MAX_SIZE = 32 * 1024 * 1024
+MAX_SIZE = 1024 * 1024 * 1024
 STORAGE_QUOTA = 512 * 1024 * 1024
 DOWNLOAD_TTL = timedelta(minutes=15)
 INPUT_TTL = timedelta(minutes=30)
 DOWNLOAD_PATH = "/v1/external-mcp/artifacts/"
 DOWNLOAD_AUDIENCE = "external-mcp-download"
+
+
+def format_size_label(num_bytes: int) -> str:
+    if num_bytes >= 1024 * 1024 * 1024 and num_bytes % (1024 * 1024 * 1024) == 0:
+        return f"{num_bytes // (1024 * 1024 * 1024)} GiB"
+    if num_bytes >= 1024 * 1024:
+        mb = num_bytes / (1024 * 1024)
+        return f"{int(mb)} MiB" if mb.is_integer() else f"{mb:.1f} MiB"
+    if num_bytes >= 1024:
+        return f"{num_bytes // 1024} KiB"
+    return f"{num_bytes} B"
 
 
 def max_artifact_bytes() -> int:
@@ -48,7 +60,13 @@ def storage_quota_bytes() -> int:
 
 
 def total_storage_used(db) -> int:
-    artifacts_used = db.scalar(select(func.coalesce(func.sum(ExternalMcpArtifact.size_bytes), 0))) or 0
+    blob_key = func.coalesce(ExternalMcpArtifact.blob_id, ExternalMcpArtifact.id)
+    subq = (
+        select(blob_key.label("blob"), func.max(ExternalMcpArtifact.size_bytes).label("size"))
+        .group_by(blob_key)
+        .subquery()
+    )
+    artifacts_used = db.scalar(select(func.coalesce(func.sum(subq.c.size), 0))) or 0
     inputs_used = db.scalar(select(func.coalesce(func.sum(ExternalMcpInputFile.size_bytes), 0))) or 0
     return int(artifacts_used) + int(inputs_used)
 
@@ -95,6 +113,7 @@ class CreateArtifact(BaseModel):
     filename: str = Field(min_length=1, max_length=200)
     content_type: str = Field(default="application/octet-stream", max_length=128, pattern=MIME_PATTERN)
     size_bytes: int = Field(strict=True, gt=0)
+    sha256: str | None = Field(default=None, pattern=SHA256_PATTERN)
 
     @field_validator("size_bytes")
     @classmethod
@@ -136,6 +155,10 @@ def file_path(artifact_id: str, *, partial: bool = False) -> Path:
     return get_settings().data_dir / "external_mcp_artifacts" / (artifact_id + (".part" if partial else ""))
 
 
+def artifact_blob_path(artifact: ExternalMcpArtifact) -> Path:
+    return file_path(artifact.blob_id or artifact.id)
+
+
 def input_file_path(file_id: str, *, partial: bool = False) -> Path:
     return get_settings().data_dir / "external_mcp_inputs" / (file_id + (".part" if partial else ""))
 
@@ -171,10 +194,21 @@ def valid_download_token(artifact_id: str, token: str) -> bool:
 
 def cleanup_expired(db, now: datetime) -> None:
     expired = db.scalars(select(ExternalMcpArtifact).where(ExternalMcpArtifact.expires_at <= now).limit(256)).all()
+    expired_ids = {artifact.id for artifact in expired}
     for artifact in expired:
+        blob = artifact.blob_id or artifact.id
+        still_referenced = db.scalar(
+            select(ExternalMcpArtifact.id)
+            .where(
+                ExternalMcpArtifact.id.notin_(expired_ids),
+                or_(ExternalMcpArtifact.blob_id == blob, ExternalMcpArtifact.id == blob),
+            )
+            .limit(1)
+        )
         try:
-            file_path(artifact.id).unlink(missing_ok=True)
             file_path(artifact.id, partial=True).unlink(missing_ok=True)
+            if still_referenced is None:
+                file_path(blob).unlink(missing_ok=True)
         except OSError:
             logger.exception("Could not remove expired external MCP artifact %s", artifact.id)
         else:

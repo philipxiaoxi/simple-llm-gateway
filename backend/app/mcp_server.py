@@ -105,7 +105,13 @@ def _record_mcp_failure(
     session.commit()
 
 
-async def _run_registered_tool(tool_name: str, arguments: dict[str, Any], *, protocol_error: bool = False) -> dict:
+async def _run_registered_tool(
+    tool_name: str,
+    arguments: dict[str, Any],
+    *,
+    protocol_error: bool = False,
+    on_progress=None,
+) -> dict:
     ensure_defaults()
     key_id = _current_mcp_key_id.get()
     session = get_session_factory()()
@@ -116,7 +122,9 @@ async def _run_registered_tool(tool_name: str, arguments: dict[str, Any], *, pro
             if protocol_error:
                 raise CapabilityError("无效的 MCP Key", 401, "authentication_error")
             return {"error": {"type": "authentication_error", "message": "无效的 MCP Key"}}
-        result = await invoke_tool(session, mcp_key=mcp_key, tool_name=tool_name, payload=arguments)
+        result = await invoke_tool(
+            session, mcp_key=mcp_key, tool_name=tool_name, payload=arguments, on_progress=on_progress
+        )
         session.commit()
         return result
     except CapabilityError as error:
@@ -249,7 +257,23 @@ def register_all_tools() -> None:
             result = await _run_registered_tool(name, arguments, protocol_error=True)
             return [TextContent(type="text", text=json.dumps(result, ensure_ascii=False))]
         if external_mcp.split_tool(name) is not None:
-            result = await _run_registered_tool(name, arguments, protocol_error=True)
+            on_progress = None
+            try:
+                req_ctx = mcp._mcp_server.request_context
+                progress_token = req_ctx.meta.progressToken if req_ctx and req_ctx.meta else None
+                if progress_token is not None:
+                    async def _emit_progress(info: dict[str, Any], *, _ctx=req_ctx, _tok=progress_token) -> None:
+                        await _ctx.session.send_progress_notification(
+                            progress_token=_tok,
+                            progress=float(info.get("progress", 0)),
+                            total=float(info["total"]) if info.get("total") is not None else None,
+                            message=str(info["message"]) if info.get("message") else None,
+                        )
+
+                    on_progress = _emit_progress
+            except LookupError:
+                pass
+            result = await _run_registered_tool(name, arguments, protocol_error=True, on_progress=on_progress)
             content = [TextContent(type="text", text=json.dumps(result, ensure_ascii=False, default=str))]
             if isinstance(result, ArtifactResult):
                 for artifact in result.artifacts:

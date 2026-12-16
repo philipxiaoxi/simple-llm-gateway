@@ -529,3 +529,306 @@ def test_python_sdk_helpers_custom_dest_and_sync_compat(client, auth_headers, mo
             await asyncio.gather(task, return_exceptions=True)
 
     asyncio.run(run())
+
+
+# ---------------------------------------------------------------------------
+# 5. Production feedback improvements: 1 GiB limits, AI-friendly input_files,
+#    artifact sha256 dedup, progress notifications, and SDK keep-alive resilience
+# ---------------------------------------------------------------------------
+
+
+def test_unified_1gib_limits_and_catalog_guidance(client, auth_headers):
+    assert files.max_input_bytes() == 1024 * 1024 * 1024
+    assert files.max_artifact_bytes() == 1024 * 1024 * 1024
+    assert files.storage_quota_bytes() == 10 * 1024 * 1024 * 1024
+
+    tools = [
+        {
+            "name": "separate",
+            "description": "人声分离",
+            "input_schema": {"type": "object", "properties": {"stems": {"type": "integer"}}, "additionalProperties": False},
+            "input_files": [{"field": "audio", "description": "音频文件", "required": True, "accept": ["audio/*"]}],
+            "example": {"stems": 2},
+            "timeout_seconds": 180,
+        }
+    ]
+    _, cap, _, _, _, _ = _register_service(client, auth_headers, "Demucs GPU", tools)
+    key = client.post("/api/admin/mcp/keys", headers=auth_headers, json={"name": "GPU key", "capability_ids": [cap]}).json()
+    docs = client.get(f"/api/admin/mcp/keys/{key['id']}/integration", headers=auth_headers).json()["capabilities"]
+    entry = next(row for row in docs if row["capability_id"] == cap)
+    ep = next(item for item in entry["integration"]["rest_endpoints"] if item["path"].endswith("/separate"))
+    assert ep["file_fields"] == ["audio"]
+    assert ep["example_body"] == {"stems": 2, "input_files": {"audio": "<file_id>"}}
+    assert any("1 GiB" in note for note in entry["integration"]["notes"])
+    assert any("195" in note or "读超时" in note for note in entry["integration"]["notes"])
+
+
+def test_ai_friendly_input_files_normalization_and_actionable_errors(client, auth_headers):
+    single_tool = [
+        {
+            "name": "separate",
+            "description": "人声分离",
+            "input_schema": {"type": "object", "properties": {"mode": {"type": "string"}}, "additionalProperties": False},
+            "input_files": [{"field": "audio", "required": True, "accept": ["audio/*"]}],
+            "timeout_seconds": 30,
+        }
+    ]
+    multi_tool = [
+        {
+            "name": "dub",
+            "description": "视频配音",
+            "input_schema": {"type": "object", "additionalProperties": False},
+            "input_files": [
+                {"field": "video", "required": True, "accept": ["video/*"]},
+                {"field": "subtitle", "required": False, "accept": ["text/*"]},
+            ],
+        }
+    ]
+    _, cap, root, worker_headers, consumer, _ = _register_service(client, auth_headers, "Single Field", single_tool)
+    _, multi_cap, _, _, multi_consumer, _ = _register_service(client, auth_headers, "Multi Field", multi_tool)
+
+    # Pre-upload response includes copy-pasteable `usage` with exact tool field name.
+    up = client.post(
+        f"/v1/capabilities/{cap}/input-files",
+        headers={**consumer, "Content-Type": "audio/mpeg", "X-Filename": "song.mp3"},
+        content=b"ID3-audio-payload",
+    )
+    assert up.status_code == 201, up.text
+    up_json = up.json()
+    fid = up_json["file_id"]
+    assert up_json["usage"] == {"separate": {"input_files": {"audio": fid}}}
+
+    # All common unambiguous AI call patterns on a single-file tool succeed seamlessly!
+    ai_variants = [
+        {"mode": "v1", "input_files": {"file_id": fid}},
+        {"mode": "v2", "input_files": {"file": fid}},
+        {"mode": "v3", "input_files": fid},
+        {"mode": "v4", "input_files": {"audio": up_json}},
+        {"mode": "v5", "audio": fid},
+        {"mode": "v6", "file_id": fid},
+        {
+            "mode": "v7",
+            "input_files": {
+                "audio": {
+                    "filename": "uri.mp3",
+                    "content_base64": "data:audio/mpeg;base64,\n" + base64.b64encode(b"ID3-uri").decode() + "\n",
+                }
+            },
+        },
+    ]
+    for variant in ai_variants:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            fut = pool.submit(lambda v=variant: client.post(f"/v1/capabilities/{cap}/separate", headers=consumer, json=v))
+            call = client.post(root + "/claims?wait=4", headers=worker_headers).json()
+            assert call["arguments"] == {"mode": variant["mode"]}
+            assert len(call["inputs"]) == 1 and call["inputs"][0]["field"] == "audio"
+            assert client.put(
+                f"{root}/calls/{call['call_id']}/result",
+                headers=worker_headers,
+                json={"dispatch_id": call["dispatch_id"], "ok": True, "result": {"ok": True}},
+            ).status_code == 204
+            assert fut.result(timeout=5).status_code == 200
+
+    # REST multipart "-F file=@..." alias works on single-file-field tool ("audio").
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        fut = pool.submit(
+            lambda: client.post(
+                f"/v1/capabilities/{cap}/separate",
+                headers=consumer,
+                files={"file": ("song.mp3", b"ID3-alias", "audio/mpeg")},
+            )
+        )
+        call = client.post(root + "/claims?wait=4", headers=worker_headers).json()
+        assert call["inputs"][0]["field"] == "audio"
+        assert client.put(
+            f"{root}/calls/{call['call_id']}/result",
+            headers=worker_headers,
+            json={"dispatch_id": call["dispatch_id"], "ok": True, "result": {"ok": True}},
+        ).status_code == 204
+        assert fut.result(timeout=5).status_code == 200
+
+    # Multi-file tool refuses guessing and returns actionable error with allowed field names and example!
+    bad = client.post(
+        f"/v1/capabilities/{multi_cap}/dub",
+        headers=multi_consumer,
+        json={"input_files": {"file_id": fid}},
+    )
+    assert bad.status_code == 422
+    msg = bad.json()["error"]["message"]
+    assert "video" in msg and "subtitle" in msg and "input_files" in msg
+
+
+def test_artifact_sha256_dedup_reuse_and_refcounted_cleanup(client, auth_headers, monkeypatch):
+    import hashlib
+
+    monkeypatch.setattr(get_settings(), "app_base_url", "https://testserver")
+    tool = [{"name": "render", "description": "Render audio", "input_schema": {"type": "object"}}]
+    _, cap_a, root_a, worker_a, consumer_a, _ = _register_service(client, auth_headers, "Audio A", tool)
+    _, cap_b, root_b, worker_b, consumer_b, _ = _register_service(client, auth_headers, "Audio B", tool)
+
+    wav = b"RIFF\x24\x00\x00\x00WAVEfmt-dedup-test-bytes"
+    digest = hashlib.sha256(wav).hexdigest()
+
+    # 1) First upload with wrong sha256 is rejected with 422 invalid_artifact_checksum
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        fut = pool.submit(lambda: client.post(f"/v1/capabilities/{cap_a}/render", headers=consumer_a, json={}))
+        call = client.post(root_a + "/claims?wait=4", headers=worker_a).json()
+        slot_bad = client.post(
+            f"{root_a}/calls/{call['call_id']}/artifacts",
+            headers=worker_a,
+            json={"dispatch_id": call["dispatch_id"], "filename": "out.wav", "content_type": "audio/wav", "size_bytes": len(wav), "sha256": "0" * 64},
+        ).json()
+        assert not slot_bad.get("reused")
+        assert client.put(slot_bad["upload_url"], content=wav, headers={"Authorization": "Bearer " + slot_bad["upload_token"]}).status_code == 422
+
+        # Now upload with matching sha256
+        slot1 = client.post(
+            f"{root_a}/calls/{call['call_id']}/artifacts",
+            headers=worker_a,
+            json={"dispatch_id": call["dispatch_id"], "filename": "out.wav", "content_type": "audio/wav", "size_bytes": len(wav), "sha256": digest},
+        ).json()
+        assert not slot1.get("reused")
+        assert client.put(slot1["upload_url"], content=wav, headers={"Authorization": "Bearer " + slot1["upload_token"]}).status_code == 204
+        assert client.put(
+            f"{root_a}/calls/{call['call_id']}/result",
+            headers=worker_a,
+            json={"dispatch_id": call["dispatch_id"], "ok": True, "result": {}, "artifact_ids": [slot1["artifact_id"]]},
+        ).status_code == 204
+        r1 = fut.result(timeout=5)
+        assert r1.status_code == 200
+        dl1 = r1.json()["artifacts"][0]["download_url"]
+        assert client.get(dl1).content == wav
+
+    with ext.write_session() as db:
+        used_after_first = files.total_storage_used(db)
+        assert used_after_first >= len(wav)
+
+    # 2) Second call on SAME service with same sha256 reuses blob without PUT and without double-charging quota!
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        fut = pool.submit(lambda: client.post(f"/v1/capabilities/{cap_a}/render", headers=consumer_a, json={}))
+        call2 = client.post(root_a + "/claims?wait=4", headers=worker_a).json()
+        slot2 = client.post(
+            f"{root_a}/calls/{call2['call_id']}/artifacts",
+            headers=worker_a,
+            json={"dispatch_id": call2["dispatch_id"], "filename": "copy.wav", "content_type": "audio/wav", "size_bytes": len(wav), "sha256": digest},
+        ).json()
+        assert slot2["reused"] is True and slot2["upload_url"] is None and slot2["upload_token"] is None
+        assert client.put(
+            f"{root_a}/calls/{call2['call_id']}/result",
+            headers=worker_a,
+            json={"dispatch_id": call2["dispatch_id"], "ok": True, "result": {}, "artifact_ids": [slot2["artifact_id"]]},
+        ).status_code == 204
+        r2 = fut.result(timeout=5)
+        assert r2.status_code == 200
+        dl2 = r2.json()["artifacts"][0]["download_url"]
+        assert client.get(dl2).content == wav
+
+    with ext.write_session() as db:
+        assert files.total_storage_used(db) == used_after_first
+
+    # 3) Different service B MUST NOT reuse service A's blob
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        fut = pool.submit(lambda: client.post(f"/v1/capabilities/{cap_b}/render", headers=consumer_b, json={}))
+        call_b = client.post(root_b + "/claims?wait=4", headers=worker_b).json()
+        slot_b = client.post(
+            f"{root_b}/calls/{call_b['call_id']}/artifacts",
+            headers=worker_b,
+            json={"dispatch_id": call_b["dispatch_id"], "filename": "other.wav", "content_type": "audio/wav", "size_bytes": len(wav), "sha256": digest},
+        ).json()
+        assert not slot_b.get("reused") and slot_b["upload_url"] is not None
+        assert client.put(
+            f"{root_b}/calls/{call_b['call_id']}/result",
+            headers=worker_b,
+            json={"dispatch_id": call_b["dispatch_id"], "ok": True, "result": {}},
+        ).status_code == 204
+        assert fut.result(timeout=5).status_code == 200
+
+    # 4) Ref-counted cleanup: expiring artifact 1 keeps shared blob alive for artifact 2; expiring both deletes blob!
+    from app.models import ExternalMcpArtifact
+
+    with ext.write_session() as db:
+        a1 = db.get(ExternalMcpArtifact, slot1["artifact_id"])
+        assert a1 is not None
+        a1.expires_at = utcnow() - timedelta(seconds=1)
+    with ext.write_session() as db:
+        files.cleanup_expired(db, utcnow())
+    assert files.file_path(slot1["artifact_id"]).is_file()
+    assert client.get(dl2).content == wav
+
+    with ext.write_session() as db:
+        a2 = db.get(ExternalMcpArtifact, slot2["artifact_id"])
+        assert a2 is not None
+        a2.expires_at = utcnow() - timedelta(seconds=1)
+    with ext.write_session() as db:
+        files.cleanup_expired(db, utcnow())
+    assert not files.file_path(slot1["artifact_id"]).exists()
+
+
+def test_progress_reporting_and_python_sdk_keepalive_resilience(client, auth_headers, monkeypatch):
+    from app.routers import external_mcp as routes
+
+    sdk = _load_python_sdk("worker_sdk_resilience")
+    monkeypatch.setattr(routes.ext, "HEARTBEAT_SECONDS", 0.05)
+    monkeypatch.setattr(get_settings(), "app_base_url", "http://127.0.0.1:8000")
+
+    service = client.post(ADMIN, headers=auth_headers, json={"name": "GPU Resilient"}).json()["id"]
+    credential = client.post(f"{ADMIN}/{service}/credentials", headers=auth_headers, json={"name": "SDK"}).json()
+    worker = sdk.Worker("http://127.0.0.1:8000", credential["token"])
+
+    @worker.tool("slow_gpu", "Slow GPU task", {"type": "object"}, timeout_seconds=15)
+    async def slow_gpu() -> dict:
+        await worker.report_progress(0.3, total=1.0, message="loading model")
+        await asyncio.sleep(0.25)  # Spans multiple heartbeats, including simulated RemoteProtocolError!
+        await worker.upload_bytes(b"gpu-output-bytes", filename="stems.wav", content_type="audio/wav")
+        await worker.report_progress(1.0, total=1.0, message="done")
+        return {"status": "ok"}
+
+    registered_event = asyncio.Event()
+    lease_faults_injected = 0
+    put_uploads = 0
+
+    async def transport(req):
+        nonlocal lease_faults_injected, put_uploads
+        path = req.url.raw_path.decode()
+        if path.endswith("/lease") and req.method == "PUT" and lease_faults_injected < 2:
+            lease_faults_injected += 1
+            raise httpx.RemoteProtocolError("Server disconnected without sending a response.")
+        if path.endswith("/claims"):
+            path += "?wait=0"
+            await asyncio.sleep(0.02)
+        if req.method == "PUT" and path.endswith("/upload"):
+            put_uploads += 1
+        response = await asyncio.to_thread(client.request, req.method, path, headers=dict(req.headers), content=await req.aread())
+        if path == WORKER and response.is_success:
+            registered_event.set()
+        return httpx.Response(response.status_code, content=response.content)
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(sdk.httpx, "AsyncClient", lambda **kwargs: real_client(transport=httpx.MockTransport(transport), **kwargs))
+
+    async def run():
+        task = asyncio.create_task(worker.run())
+        try:
+            await asyncio.wait_for(registered_event.wait(), 6)
+            cid = f"ext_{service}"
+            progress_events: list[dict] = []
+
+            async def on_progress(info: dict):
+                progress_events.append(info)
+
+            # First call: heartbeat hits transient RemoteProtocolError twice, but active GPU job finishes cleanly!
+            res1 = await ext.invoke(cid, "slow_gpu", {}, on_progress=on_progress)
+            assert dict(res1) == {"status": "ok"}
+            assert lease_faults_injected >= 1
+            assert put_uploads == 1
+            assert any(evt.get("progress") in (0.3, 1.0) for evt in progress_events)
+
+            # Second call: identical output bytes hit sha256 dedup -> zero additional PUT uploads!
+            res2 = await ext.invoke(cid, "slow_gpu", {})
+            assert dict(res2) == {"status": "ok"}
+            assert put_uploads == 1
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(run())

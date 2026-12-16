@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import secrets
 from datetime import timedelta
@@ -283,13 +284,60 @@ def reserve_artifact(claims, call_id, spec):
         count = db.scalar(select(func.count()).select_from(ExternalMcpArtifact).where(ExternalMcpArtifact.call_id == call.id))
         if count >= files.MAX_FILES:
             raise ext.fail(429, "artifact_limit", "单次调用的文件数量已达上限")
+        if spec.sha256:
+            existing = db.scalar(
+                select(ExternalMcpArtifact)
+                .where(
+                    ExternalMcpArtifact.service_id == call.service_id,
+                    ExternalMcpArtifact.sha256 == spec.sha256,
+                    ExternalMcpArtifact.size_bytes == spec.size_bytes,
+                    ExternalMcpArtifact.state.in_(("ready", "published")),
+                    ExternalMcpArtifact.expires_at > now,
+                )
+                .order_by(ExternalMcpArtifact.expires_at.desc())
+                .limit(1)
+            )
+            if existing is not None and files.artifact_blob_path(existing).is_file():
+                identifier = secrets.token_hex(16)
+                blob_id = existing.blob_id or existing.id
+                db.add(ExternalMcpArtifact(
+                    id=identifier,
+                    service_id=call.service_id,
+                    call_id=call.id,
+                    dispatch_id=spec.dispatch_id,
+                    filename=spec.filename,
+                    content_type=spec.content_type,
+                    size_bytes=spec.size_bytes,
+                    sha256=spec.sha256,
+                    blob_id=blob_id,
+                    upload_digest=ext.digest(secrets.token_urlsafe(32)),
+                    state="ready",
+                    expires_at=call.deadline,
+                ))
+                return {
+                    "artifact_id": identifier,
+                    "reused": True,
+                    "upload_url": None,
+                    "upload_token": None,
+                    "expires_at": ext.stamp(call.deadline),
+                }
         used = files.total_storage_used(db)
         if used + spec.size_bytes > files.storage_quota_bytes():
             raise ext.fail(429, "artifact_storage_limit", "临时文件存储已达上限")
         identifier, token = secrets.token_hex(16), secrets.token_urlsafe(32)
-        db.add(ExternalMcpArtifact(id=identifier, call_id=call.id, dispatch_id=spec.dispatch_id,
-                                  filename=spec.filename, content_type=spec.content_type, size_bytes=spec.size_bytes,
-                                  upload_digest=ext.digest(token), expires_at=call.deadline))
+        db.add(ExternalMcpArtifact(
+            id=identifier,
+            service_id=call.service_id,
+            call_id=call.id,
+            dispatch_id=spec.dispatch_id,
+            filename=spec.filename,
+            content_type=spec.content_type,
+            size_bytes=spec.size_bytes,
+            sha256=spec.sha256,
+            blob_id=identifier,
+            upload_digest=ext.digest(token),
+            expires_at=call.deadline,
+        ))
         return {"artifact_id": identifier, "upload_url": f"{base}{files.DOWNLOAD_PATH}{identifier}/upload",
                 "upload_token": token, "expires_at": ext.stamp(call.deadline)}
 
@@ -316,15 +364,19 @@ def upload_spec(artifact_id, token_digest):
     with get_session_factory()() as db:
         now = utcnow()
         artifact = upload_slot(db, artifact_id, token_digest, now)
-        return artifact.size_bytes, (artifact.expires_at - now).total_seconds()
+        return artifact.size_bytes, (artifact.expires_at - now).total_seconds(), artifact.sha256
 
 
-def complete_upload(artifact_id, token_digest, partial):
+def complete_upload(artifact_id, token_digest, partial, actual_sha256: str):
     with ext.write_session() as db:
         artifact = upload_slot(db, artifact_id, token_digest, utcnow())
+        if artifact.sha256 and not secrets.compare_digest(artifact.sha256, actual_sha256):
+            raise ext.fail(422, "invalid_artifact_checksum", "文件 SHA-256 与申报不一致")
         final = files.file_path(artifact_id)
         final.unlink(missing_ok=True)
         final.hardlink_to(partial)
+        artifact.sha256 = actual_sha256
+        artifact.blob_id = artifact.blob_id or artifact.id
         artifact.state = "ready"
 
 
@@ -333,7 +385,7 @@ def complete_upload(artifact_id, token_digest, partial):
 })
 async def upload_artifact(artifact_id: ArtifactPath, request: Request, authorization: Auth = ""):
     token_digest = ext.digest(bearer(authorization))
-    size, remaining = await asyncio.to_thread(upload_spec, artifact_id, token_digest)
+    size, remaining, expected_sha256 = await asyncio.to_thread(upload_spec, artifact_id, token_digest)
     length = request.headers.get("content-length")
     if length is not None and length != str(size):
         raise ext.fail(422, "invalid_artifact_size", "文件大小与申报不一致")
@@ -345,19 +397,24 @@ async def upload_artifact(artifact_id: ArtifactPath, request: Request, authoriza
         raise ext.fail(409, "upload_in_progress", "文件正在上传") from None
     try:
         written = 0
+        hasher = hashlib.sha256()
         # A previous request may have finished between the initial check and opening the file.
-        _, remaining = await asyncio.to_thread(upload_spec, artifact_id, token_digest)
+        _, remaining, expected_sha256 = await asyncio.to_thread(upload_spec, artifact_id, token_digest)
         async with asyncio.timeout(remaining):
             async for chunk in request.stream():
                 written += len(chunk)
                 if written > size:
                     raise ext.fail(413, "invalid_artifact_size", "上传内容超过申报大小")
+                hasher.update(chunk)
                 await anyio.to_thread.run_sync(stream.write, chunk)
         if written != size:
             raise ext.fail(422, "invalid_artifact_size", "文件大小与申报不一致")
+        actual_sha256 = hasher.hexdigest()
+        if expected_sha256 and not secrets.compare_digest(expected_sha256, actual_sha256):
+            raise ext.fail(422, "invalid_artifact_checksum", "文件 SHA-256 与申报不一致")
         await anyio.to_thread.run_sync(stream.close)
         # Do not abandon completion: the staging file must not be removed mid-publish.
-        await anyio.to_thread.run_sync(complete_upload, artifact_id, token_digest, partial)
+        await anyio.to_thread.run_sync(complete_upload, artifact_id, token_digest, partial, actual_sha256)
     except TimeoutError:
         raise ext.fail(410, "call_finished", "调用已结束") from None
     finally:
@@ -373,7 +430,7 @@ def download_artifact(artifact_id: ArtifactPath, token: Annotated[str, Query(max
         with get_session_factory()() as db:
             artifact = db.get(ExternalMcpArtifact, artifact_id)
             if artifact is not None and artifact.state == "published" and artifact.expires_at > utcnow():
-                path = files.file_path(artifact.id)
+                path = files.artifact_blob_path(artifact)
                 if path.is_file():
                     # Serve untrusted bytes as a download, never as active content on the gateway origin.
                     return FileResponse(path, filename=artifact.filename, media_type="application/octet-stream",
@@ -381,6 +438,29 @@ def download_artifact(artifact_id: ArtifactPath, token: Annotated[str, Query(max
     error = ext.fail(404, "artifact_not_found", "文件不可用或下载链接已失效")
     error.headers = NO_STORE
     raise error
+
+
+@router.post("/instances/{instance_id}/calls/{call_id}/progress", status_code=204, openapi_extra={
+    "requestBody": {"required": True, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CallProgress"}}}},
+})
+async def report_progress(instance_id: UUID, call_id: ArtifactPath, request: Request, authorization: Auth = ""):
+    claims = ext.lease_claims(bearer(authorization), str(instance_id))
+    update_body = await body(request, ext.CallProgress)
+    payload = ext.encode({
+        "progress": update_body.progress,
+        **({"total": update_body.total} if update_body.total is not None else {}),
+        **({"message": update_body.message} if update_body.message else {}),
+    })
+
+    def _save():
+        with ext.write_session() as db:
+            now = utcnow()
+            call = assigned_call(db, claims, call_id, update_body.dispatch_id, now)
+            require_open_call(call, now)
+            call.progress = payload
+
+    await asyncio.to_thread(_save)
+    return Response(status_code=204, headers=NO_STORE)
 
 
 @router.put("/instances/{instance_id}/calls/{call_id}/result", status_code=204, openapi_extra={
@@ -416,7 +496,7 @@ async def result(instance_id: UUID, call_id: str, request: Request, authorizatio
             for identifier in report.artifact_ids if valid_result else []:
                 artifact = db.get(ExternalMcpArtifact, identifier)
                 if (artifact is None or artifact.call_id != call.id or artifact.dispatch_id != call.dispatch_id
-                        or artifact.state != "ready" or not files.file_path(identifier).is_file()):
+                        or artifact.state != "ready" or not files.artifact_blob_path(artifact).is_file()):
                     raise ext.fail(422, "invalid_artifacts", "文件尚未上传或不属于本次调用")
                 artifact.state, artifact.expires_at = "published", now + files.DOWNLOAD_TTL
             call.state, call.result, call.arguments, call.inputs = "done", encoded, "{}", "[]"
@@ -673,7 +753,7 @@ def worker_openapi():
     document = get_openapi(title="External MCP Worker API", version="1.0.0", routes=router.routes)
     components = document.setdefault("components", {})
     schemas = components.setdefault("schemas", {})
-    for model in (ext.Registration, ext.Result, files.CreateArtifact):
+    for model in (ext.Registration, ext.Result, ext.CallProgress, files.CreateArtifact):
         schema = model.model_json_schema(ref_template="#/components/schemas/{model}")
         schemas.update(schema.pop("$defs", {}))
         schemas[model.__name__] = schema
