@@ -28,6 +28,7 @@ from app.models import (
     ExternalMcpCall,
     ExternalMcpCredential,
     ExternalMcpHeartbeat,
+    ExternalMcpInputFile,
     ExternalMcpInstance,
     ExternalMcpService,
 )
@@ -199,10 +200,52 @@ def claim_once(claims):
             if (active is not None and active < ext.PER_INSTANCE_LIMIT and call is not None
                     and call.revision == instance.revision and call.state == "queued" and call.deadline > now):
                 call.state, call.epoch, call.dispatch_id = "claimed", instance.epoch, secrets.token_hex(16)
-                return {"call_id": call.id, "dispatch_id": call.dispatch_id, "operation": call.operation,
-                        "arguments": json.loads(call.arguments), "deadline_at": ext.stamp(call.deadline),
-                        "request_id": call.id}
+                payload = {"call_id": call.id, "dispatch_id": call.dispatch_id, "operation": call.operation,
+                           "arguments": json.loads(call.arguments), "deadline_at": ext.stamp(call.deadline),
+                           "request_id": call.id}
+                call_inputs = json.loads(call.inputs or "[]")
+                if call_inputs:
+                    payload["inputs"] = [
+                        {**item, "download_path": f"/instances/{instance.instance_id}/calls/{call.id}/inputs/{item['file_id']}"}
+                        for item in call_inputs
+                    ]
+                return payload
     return None
+
+
+@router.get("/instances/{instance_id}/calls/{call_id}/inputs/{file_id}", response_class=FileResponse)
+def download_input(
+    instance_id: UUID,
+    call_id: ArtifactPath,
+    file_id: ArtifactPath,
+    authorization: Auth = "",
+    x_dispatch_id: Annotated[str, Header(alias="X-Dispatch-Id", max_length=64)] = "",
+    dispatch_id: Annotated[str, Query(max_length=64)] = "",
+):
+    claims = ext.lease_claims(bearer(authorization), str(instance_id))
+    disp = x_dispatch_id or dispatch_id
+    if not disp:
+        raise ext.fail(422, "invalid_request", "缺少 X-Dispatch-Id")
+    with get_session_factory()() as db:
+        now = utcnow()
+        call = assigned_call(db, claims, call_id, disp, now)
+        require_open_call(call, now)
+        allowed_ids = {item.get("file_id") for item in json.loads(call.inputs or "[]")}
+        if file_id not in allowed_ids:
+            raise ext.fail(404, "input_not_found", "该调用未绑定此输入文件")
+        row = db.get(ExternalMcpInputFile, file_id)
+        if row is None or row.service_id != call.service_id:
+            raise ext.fail(404, "input_not_found", "输入文件不存在或已过期")
+        path = files.input_file_path(row.id)
+        if not path.is_file():
+            raise ext.fail(404, "input_not_found", "输入文件不存在或已过期")
+        filename, content_type = row.filename, row.content_type
+    return FileResponse(
+        path,
+        filename=filename,
+        media_type=content_type,
+        headers={**NO_STORE, "X-Content-Type-Options": "nosniff"},
+    )
 
 
 def assigned_call(db, claims, call_id, dispatch_id, now):
@@ -240,8 +283,8 @@ def reserve_artifact(claims, call_id, spec):
         count = db.scalar(select(func.count()).select_from(ExternalMcpArtifact).where(ExternalMcpArtifact.call_id == call.id))
         if count >= files.MAX_FILES:
             raise ext.fail(429, "artifact_limit", "单次调用的文件数量已达上限")
-        used = db.scalar(select(func.coalesce(func.sum(ExternalMcpArtifact.size_bytes), 0)))
-        if used + spec.size_bytes > files.STORAGE_QUOTA:
+        used = files.total_storage_used(db)
+        if used + spec.size_bytes > files.storage_quota_bytes():
             raise ext.fail(429, "artifact_storage_limit", "临时文件存储已达上限")
         identifier, token = secrets.token_hex(16), secrets.token_urlsafe(32)
         db.add(ExternalMcpArtifact(id=identifier, call_id=call.id, dispatch_id=spec.dispatch_id,
@@ -376,7 +419,8 @@ async def result(instance_id: UUID, call_id: str, request: Request, authorizatio
                         or artifact.state != "ready" or not files.file_path(identifier).is_file()):
                     raise ext.fail(422, "invalid_artifacts", "文件尚未上传或不属于本次调用")
                 artifact.state, artifact.expires_at = "published", now + files.DOWNLOAD_TTL
-            call.state, call.result, call.arguments = "done", encoded, "{}"
+            call.state, call.result, call.arguments, call.inputs = "done", encoded, "{}", "[]"
+            ext.expire_call_inline_inputs(db, [call.id], now)
     return Response(status_code=204)
 
 
@@ -429,8 +473,12 @@ def credential_info(item):
 
 def cancel_calls(db, service_id, epochs=None):
     condition = ExternalMcpCall.epoch.in_(epochs) if epochs is not None else True
+    call_ids = list(db.scalars(select(ExternalMcpCall.id).where(
+        ExternalMcpCall.service_id == service_id, condition, ExternalMcpCall.state.in_(("queued", "claimed")),
+    )))
     db.execute(update(ExternalMcpCall).where(ExternalMcpCall.service_id == service_id, condition,
-        ExternalMcpCall.state.in_(("queued", "claimed"))).values(state="cancelled", arguments="{}"))
+        ExternalMcpCall.state.in_(("queued", "claimed"))).values(state="cancelled", arguments="{}", inputs="[]"))
+    ext.expire_call_inline_inputs(db, call_ids, utcnow())
 
 
 @admin_router.get("", dependencies=[view])
@@ -461,9 +509,11 @@ def download_integration_kit():
         "external-mcp-services.md": "docs/external-mcp-services.md",
         "python/external_mcp.py": "sdk/python/external_mcp.py",
         "python/echo.py": "sdk/python/echo.py",
+        "python/media_example.py": "sdk/python/media_example.py",
         "python/bridge.py": "sdk/python/bridge.py",
         "nodejs/external-mcp.mjs": "sdk/nodejs/external-mcp.mjs",
         "nodejs/echo.mjs": "sdk/nodejs/echo.mjs",
+        "nodejs/media-example.mjs": "sdk/nodejs/media-example.mjs",
     }
     output = BytesIO()
     try:

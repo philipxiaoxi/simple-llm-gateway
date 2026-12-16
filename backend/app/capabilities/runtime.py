@@ -47,6 +47,8 @@ async def invoke_capability(
     operation: str,
     payload: dict[str, Any] | None = None,
     system: bool = False,
+    prebound_inputs: list[dict[str, Any]] | None = None,
+    call_id: str | None = None,
 ) -> dict[str, Any]:
     is_external = capability_id.startswith(external_mcp.PREFIX)
     redact_body = is_external or capability_id in MEDIA_CAPABILITIES or capability_id == "pexafy"
@@ -64,7 +66,14 @@ async def invoke_capability(
                 raise CapabilityError("外部工具未向内置助手开放", 403, "permission_error")
             # The authorization read transaction must not hold a connection while the worker runs.
             db.commit()
-            result = await external_mcp.invoke(capability_id, operation, body)
+            result = await external_mcp.invoke(
+                capability_id,
+                operation,
+                body,
+                mcp_key_id=mcp_key.id,
+                prebound_inputs=prebound_inputs,
+                call_id=call_id,
+            )
         else:
             assert ensure_provider is not None
             result = await ensure_provider.dispatch(operation, body, CallContext(db=db, mcp_key=mcp_key, system=system))

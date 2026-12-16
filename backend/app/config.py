@@ -150,6 +150,11 @@ class Settings(BaseSettings):
     mcp_chunk_size: int = 700
     mcp_chunk_overlap: int = 100
     mcp_capability_timeout_seconds: int = 60
+    # 外部 MCP 服务二进制输入/输出文件大小与临时存储配额
+    external_mcp_max_input_bytes: int = 200 * 1024 * 1024
+    external_mcp_max_inline_input_bytes: int = 10 * 1024 * 1024
+    external_mcp_max_artifact_bytes: int = 32 * 1024 * 1024
+    external_mcp_storage_quota_bytes: int = 2 * 1024 * 1024 * 1024
     # 智谱 embedding 单次数组最多 64；默认 16 便于进度更细、超时更稳
     mcp_embedding_batch_size: int = 16
     mcp_embedding_dimensions: int = 32

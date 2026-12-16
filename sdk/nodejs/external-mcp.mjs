@@ -1,4 +1,10 @@
 import { randomUUID } from 'node:crypto'
+import { createWriteStream } from 'node:fs'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { basename, dirname, join } from 'node:path'
+import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 class PlatformError extends Error {
@@ -69,6 +75,24 @@ export class Worker {
     return slot.artifact_id
   }
 
+  async #downloadInput(call, inputs, signal, fileOrId) {
+    const item = typeof fileOrId === 'string'
+      ? inputs.find(entry => entry.fileId === fileOrId)
+      : fileOrId
+    if (!item || !item.downloadPath) throw new Error('Input file not found in current call')
+    const response = await fetch(this.url + item.downloadPath, {
+      method: 'GET',
+      redirect: 'error',
+      signal,
+      headers: {
+        Authorization: `Bearer ${this.#lease.lease_token}`,
+        'X-Dispatch-Id': call.dispatch_id,
+      },
+    })
+    if (!response.ok) throw new PlatformError(response.status, 'download_failed')
+    return response
+  }
+
   async #execute(root, call, signal) {
     const remaining = Date.parse(call.deadline_at) - Date.now()
     if (!(remaining > 0)) return { ok: false, error: { type: 'timeout' } }
@@ -76,6 +100,16 @@ export class Worker {
     const abort = AbortSignal.any([signal, deadline])
     let onAbort
     const files = []
+    const tempDirs = []
+    const inputs = Object.freeze((call.inputs ?? []).map(item => Object.freeze({
+      field: item.field,
+      fileId: item.file_id,
+      filename: item.filename,
+      contentType: item.content_type,
+      sizeBytes: item.size_bytes,
+      downloadPath: item.download_path,
+      expiresAt: item.expires_at,
+    })))
     try {
       const stopped = new Promise((_, reject) => {
         onAbort = () => reject(abort.reason)
@@ -86,6 +120,26 @@ export class Worker {
         abort.throwIfAborted()
         return this.#tools.get(call.operation).handler(call.arguments, {
           signal: abort, callId: call.call_id, deadlineAt: call.deadline_at,
+          inputs,
+          inputFiles: field => field === undefined ? [...inputs] : inputs.filter(item => item.field === field),
+          inputFile: field => inputs.find(item => item.field === field) ?? null,
+          downloadInput: fileOrId => this.#downloadInput(call, inputs, abort, fileOrId),
+          downloadInputToFile: async (fileOrId, destPath) => {
+            const item = typeof fileOrId === 'string' ? inputs.find(entry => entry.fileId === fileOrId) : fileOrId
+            if (!item) throw new Error('Input file not found in current call')
+            let target = destPath
+            if (!target) {
+              const dir = await mkdtemp(join(tmpdir(), 'ext-mcp-in-'))
+              tempDirs.push(dir)
+              target = join(dir, basename(item.filename) || `${item.fileId}.bin`)
+            } else {
+              await mkdir(dirname(target), { recursive: true })
+            }
+            const response = await this.#downloadInput(call, inputs, abort, item)
+            if (!response.body) throw new Error('Empty response body')
+            await pipeline(Readable.fromWeb(response.body), createWriteStream(target), { signal: abort })
+            return target
+          },
           uploadFile: async (data, options) => {
             const id = await this.#uploadFile(root, call, abort, data, options)
             files.push(id)
@@ -102,6 +156,7 @@ export class Worker {
       return { ok: false, error: { type: deadline.aborted ? 'timeout' : 'external_error' } }
     } finally {
       abort.removeEventListener('abort', onAbort)
+      await Promise.allSettled(tempDirs.map(dir => rm(dir, { recursive: true, force: true })))
     }
   }
 

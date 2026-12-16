@@ -210,6 +210,9 @@ def _ensure_columns(engine: Engine) -> None:
             connection.execute(text("ALTER TABLE external_mcp_services ADD COLUMN deleted_at DATETIME"))
         if "heartbeat_since" not in external_columns:
             connection.execute(text("ALTER TABLE external_mcp_services ADD COLUMN heartbeat_since DATETIME"))
+        external_call_columns = {row[1] for row in connection.execute(text("PRAGMA table_info(external_mcp_calls)"))}
+        if external_call_columns and "inputs" not in external_call_columns:
+            connection.execute(text("ALTER TABLE external_mcp_calls ADD COLUMN inputs TEXT DEFAULT '[]' NOT NULL"))
         added_header_spoof = "header_spoof" not in account_columns
         for column, statement in account_statements.items():
             if column not in account_columns:

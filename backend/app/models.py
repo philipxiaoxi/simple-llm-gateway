@@ -75,11 +75,27 @@ class ExternalMcpCall(Base):
     revision: Mapped[str] = mapped_column(String(64))
     operation: Mapped[str] = mapped_column(String(32))
     arguments: Mapped[str] = mapped_column(Text)
+    inputs: Mapped[str] = mapped_column(Text, default="[]")
     deadline: Mapped[datetime] = mapped_column(DateTime, index=True)
     state: Mapped[str] = mapped_column(String(16), default="queued")
     epoch: Mapped[str | None] = mapped_column(String(32))
     dispatch_id: Mapped[str | None] = mapped_column(String(32))
     result: Mapped[str | None] = mapped_column(Text)
+
+
+class ExternalMcpInputFile(Base):
+    __tablename__ = "external_mcp_input_files"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    service_id: Mapped[str] = mapped_column(ForeignKey("external_mcp_services.id"), index=True)
+    mcp_key_id: Mapped[int] = mapped_column(Integer, index=True)
+    # None for staged pre-uploads (reusable until expiry); set for inline multipart/base64 call uploads.
+    call_id: Mapped[str | None] = mapped_column(String(32), index=True)
+    filename: Mapped[str] = mapped_column(String(200))
+    content_type: Mapped[str] = mapped_column(String(128))
+    size_bytes: Mapped[int] = mapped_column(BigInteger)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, index=True)
 
 
 class ExternalMcpArtifact(Base):

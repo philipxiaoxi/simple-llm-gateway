@@ -252,14 +252,21 @@ export function buildCapabilitySkill(input: IntegrationInput, capabilityId: stri
   lines.push('3. 解析响应结果；失败时读取错误体的 message 并重试。')
   const example = endpoints[0]
   if (example) {
+    const isMultipart = example.content_type?.includes('multipart/form-data')
     lines.push(
       '',
       '示例：',
       '```bash',
       `curl -sS -X ${example.method} "${input.restBaseUrl}${example.path}" \\`,
       `  -H "Authorization: Bearer ${input.keyValue}" \\`,
-      '  -H "Content-Type: application/json" \\',
-      example.example_body ? `  -d '${JSON.stringify(example.example_body).replaceAll("'", "'\\''")}'` : "  -d '<按请求参数表填写 JSON>'",
+      ...(isMultipart
+        ? ['  -F "file=@/path/to/file"']
+        : [
+            '  -H "Content-Type: application/json" \\',
+            example.example_body
+              ? `  -d '${JSON.stringify(example.example_body).replaceAll("'", "'\\''")}'`
+              : "  -d '<按请求参数表填写 JSON>'",
+          ]),
       '```',
     )
   }

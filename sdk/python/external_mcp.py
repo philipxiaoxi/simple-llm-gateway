@@ -5,16 +5,29 @@ import asyncio
 import inspect
 import logging
 import random
+import tempfile
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
 import httpx
 
 logger = logging.getLogger(__name__)
+
+
+class InputFile(NamedTuple):
+    field: str
+    file_id: str
+    filename: str
+    content_type: str
+    size_bytes: int
+    download_path: str
+    expires_at: str
 
 
 class Worker:
@@ -30,7 +43,7 @@ class Worker:
         self.version, self.description = version, description
         self.tools: dict[str, tuple[dict, Any]] = {}
         self.lease: dict = {}
-        self._upload_context: ContextVar = ContextVar("external_mcp_upload", default=None)
+        self._call_context: ContextVar = ContextVar("external_mcp_call", default=None)
 
     def tool(self, name: str, description: str, input_schema: dict, **metadata: Any):
         def register(handler):
@@ -46,13 +59,81 @@ class Worker:
         response.raise_for_status()
         return response.json() if response.status_code != 204 else None
 
+    def _require_context(self) -> tuple[Any, str, dict, list[str], list[InputFile], list[tempfile.TemporaryDirectory]]:
+        context = self._call_context.get()
+        if context is None:
+            raise RuntimeError("Call this helper inside an active tool handler")
+        return context
+
+    def input_files(self, field: str | None = None) -> list[InputFile]:
+        """Return binary input files attached to the current tool call, optionally filtered by field."""
+        _, _, _, _, inputs, _ = self._require_context()
+        if field is None:
+            return list(inputs)
+        return [item for item in inputs if item.field == field]
+
+    def input_file(self, field: str) -> InputFile | None:
+        """Return the first binary input file for `field`, or None if not provided."""
+        matches = self.input_files(field)
+        return matches[0] if matches else None
+
+    def _resolve_input(self, file_or_id: InputFile | str) -> InputFile:
+        _, _, _, _, inputs, _ = self._require_context()
+        if isinstance(file_or_id, InputFile):
+            return file_or_id
+        for item in inputs:
+            if item.file_id == file_or_id:
+                return item
+        raise KeyError(f"Input file not found in current call: {file_or_id}")
+
+    @asynccontextmanager
+    async def stream_input(self, file_or_id: InputFile | str) -> AsyncIterator[httpx.Response]:
+        """Stream an input file from the gateway without buffering it in memory."""
+        client, _, call, _, _, _ = self._require_context()
+        item = self._resolve_input(file_or_id)
+        headers = {
+            "Authorization": "Bearer " + self.lease["lease_token"],
+            "X-Dispatch-Id": call["dispatch_id"],
+        }
+        async with client.stream("GET", self.url + item.download_path, headers=headers, timeout=None) as response:
+            response.raise_for_status()
+            yield response
+
+    async def download_input(self, file_or_id: InputFile | str, dest: str | Path | None = None) -> Path:
+        """Stream an input file to disk.
+
+        When `dest` is omitted, a temporary file is created and automatically deleted after the tool returns.
+        Pass an explicit `dest` path if you need the file to persist for an async background job.
+        """
+        _, _, _, _, _, temp_dirs = self._require_context()
+        item = self._resolve_input(file_or_id)
+        if dest is None:
+            temp_dir = tempfile.TemporaryDirectory(prefix="ext_mcp_in_")
+            temp_dirs.append(temp_dir)
+            safe_name = Path(item.filename).name or f"{item.file_id}.bin"
+            target = Path(temp_dir.name) / safe_name
+        else:
+            target = Path(dest)
+            target.parent.mkdir(parents=True, exist_ok=True)
+        async with self.stream_input(item) as response:
+            with target.open("wb") as stream:
+                async for chunk in response.aiter_bytes(64 * 1024):
+                    if chunk:
+                        await asyncio.to_thread(stream.write, chunk)
+        return target
+
+    async def read_input_bytes(self, file_or_id: InputFile | str) -> bytes:
+        """Read an input file into memory as bytes (suitable for small/medium files)."""
+        buf = bytearray()
+        async with self.stream_input(file_or_id) as response:
+            async for chunk in response.aiter_bytes(64 * 1024):
+                buf.extend(chunk)
+        return bytes(buf)
+
     async def upload_file(self, path: str | Path, *, filename: str | None = None,
                           content_type: str = "application/octet-stream") -> str:
         """Upload a local file and attach it to the current successful tool result."""
-        context = self._upload_context.get()
-        if context is None:
-            raise RuntimeError("Upload files from an async tool handler")
-        client, root, call, artifacts = context
+        client, root, call, artifacts, _, _ = self._require_context()
         source = Path(path)
         size = source.stat().st_size
         slot = await self._request(client, "POST", root + f"/calls/{call['call_id']}/artifacts", json={
@@ -64,11 +145,28 @@ class Worker:
                 while chunk := await asyncio.to_thread(stream.read, 64 * 1024):
                     yield chunk
 
-            response = await client.put(slot["upload_url"], content=chunks(), headers={
+            response = await client.put(slot["upload_url"], content=chunks(), timeout=None, headers={
                 "Authorization": "Bearer " + slot["upload_token"], "Content-Length": str(size),
                 "Content-Type": "application/octet-stream",
             })
             response.raise_for_status()
+        artifacts.append(slot["artifact_id"])
+        return slot["artifact_id"]
+
+    async def upload_bytes(self, data: bytes | bytearray | memoryview, *, filename: str,
+                           content_type: str = "application/octet-stream") -> str:
+        """Upload raw bytes and attach them to the current successful tool result."""
+        client, root, call, artifacts, _, _ = self._require_context()
+        raw = bytes(data)
+        slot = await self._request(client, "POST", root + f"/calls/{call['call_id']}/artifacts", json={
+            "dispatch_id": call["dispatch_id"], "filename": filename,
+            "content_type": content_type, "size_bytes": len(raw),
+        })
+        response = await client.put(slot["upload_url"], content=raw, timeout=None, headers={
+            "Authorization": "Bearer " + slot["upload_token"], "Content-Length": str(len(raw)),
+            "Content-Type": "application/octet-stream",
+        })
+        response.raise_for_status()
         artifacts.append(slot["artifact_id"])
         return slot["artifact_id"]
 
@@ -83,21 +181,34 @@ class Worker:
             if call is None:
                 continue
             report: dict = {"dispatch_id": call["dispatch_id"]}
+            temp_dirs: list[tempfile.TemporaryDirectory] = []
             try:
                 remaining = (datetime.fromisoformat(call["deadline_at"]) - datetime.now(UTC)).total_seconds()
                 if remaining <= 0:
                     raise TimeoutError
+                inputs = [
+                    InputFile(
+                        field=item["field"],
+                        file_id=item["file_id"],
+                        filename=item["filename"],
+                        content_type=item["content_type"],
+                        size_bytes=item["size_bytes"],
+                        download_path=item["download_path"],
+                        expires_at=item["expires_at"],
+                    )
+                    for item in call.get("inputs") or []
+                ]
                 async with asyncio.timeout(remaining):
                     handler = self.tools[call["operation"]][1]
                     artifacts: list[str] = []
-                    if inspect.iscoroutinefunction(handler):
-                        token = self._upload_context.set((client, root, call, artifacts))
-                        try:
+                    token = self._call_context.set((client, root, call, artifacts, inputs, temp_dirs))
+                    try:
+                        if inspect.iscoroutinefunction(handler):
                             value = await handler(**call["arguments"])
-                        finally:
-                            self._upload_context.reset(token)
-                    else:
-                        value = await asyncio.to_thread(handler, **call["arguments"])
+                        else:
+                            value = await asyncio.to_thread(handler, **call["arguments"])
+                    finally:
+                        self._call_context.reset(token)
                     if not isinstance(value, dict):
                         raise TypeError("Tool must return a JSON object")
                     report.update(ok=True, result=value)
@@ -107,6 +218,9 @@ class Worker:
                 report.update(ok=False, error={"type": "timeout"})
             except Exception:
                 report.update(ok=False, error={"type": "external_error"})
+            finally:
+                for temp_dir in temp_dirs:
+                    temp_dir.cleanup()
             path = root + f"/calls/{call['call_id']}/result"
             for attempt in range(2):
                 try:

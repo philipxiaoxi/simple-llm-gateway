@@ -59,7 +59,8 @@
 | --- | --- | --- |
 | `POST /v1/external-mcp/instances` | 服务注册凭证 | 提交 `instance_id`、协议版本、清单；校验后返回 `service_id`、`lease_epoch`、`lease_token`、心跳间隔、租约截止时间。首次注册 `201`，幂等重试 `200`。 |
 | `PUT /v1/external-mcp/instances/{instance_id}/lease` | 实例租约令牌 | 续租，返回平台时间、租约截止时间，临近过期时返回新令牌。 |
-| `POST /v1/external-mcp/instances/{instance_id}/claims` | 实例租约令牌 | 最多长轮询 20 秒；原子领取一项有资格的任务；暂无返回 `204`。响应包含 `call_id`、`dispatch_id`、工具名、参数、`deadline_at`、`request_id`。 |
+| `POST /v1/external-mcp/instances/{instance_id}/claims` | 实例租约令牌 | 最多长轮询 20 秒；原子领取一项有资格的任务；暂无返回 `204`。响应包含 `call_id`、`dispatch_id`、工具名、参数、`deadline_at`、`request_id`，携带二进制输入文件时额外包含 `inputs[]`。 |
+| `GET /v1/external-mcp/instances/{instance_id}/calls/{call_id}/inputs/{file_id}` | 实例租约令牌 + `X-Dispatch-Id` | 流式下载本次调用绑定的二进制输入文件（视频/音频/文档等），仅对当前接单实例及有效调用开放。 |
 | `PUT /v1/external-mcp/instances/{instance_id}/calls/{call_id}/result` | 实例租约令牌 | 校验领取实例、代次、`dispatch_id` 和截止时间后回传结果。同一结果重传幂等；冲突内容返回 `409`。 |
 | `DELETE /v1/external-mcp/instances/{instance_id}/lease` | 实例租约令牌 | SDK 优雅退出时主动下线。进程异常退出依旧由租约超时兜底。 |
 | `/api/admin/mcp/external-services` | 管理员权限 | 查看服务和在线状态，发行/轮换/撤销注册凭证、审核清单、移除当前注册。读与管理操作分权限。 |
@@ -70,7 +71,17 @@
 
 工具结果契约：成功返回 `{"dispatch_id":"…","ok":true,"result":{…}}`；失败返回 `{"dispatch_id":"…","ok":false,"error":{"type":"invalid_request","message":"…"}}`。平台校验响应并适配现有 Capability/MCP 错误格式；公共接口不暴露外部堆栈、原始凭证或部署地址。内部 `401` 表示凭证无效，`403` 表示无权限，`410` 区分租约已过期、注册记录不存在（`registration_missing`）和调用已结束，`429` 表示限流或队列上限。消费侧超时返回 `504`，外部执行异常归一为合适的 `4xx`、`502` 或 `504`。
 
-单次同步调用默认 **20 秒**，可配置至 **60 秒**；长任务仍由工具声明 `submit` / `status` / `result` 等应用级操作。平台设置每服务并发与积压上限、过期清理及请求体上限；外部执行开始后不自动重试，开发者可按 `call_id` 做幂等保护。外部服务仅收到所需参数和追踪 ID；需要区分调用方时，平台提供不可跨服务关联的匿名调用方标识，而不是下游密钥。
+单次同步调用默认 **20 秒**，可配置至 **300 秒**；耗时更长的音视频转写、渲染等长任务仍推荐由工具声明 `submit` / `status` / `result` 等应用级操作（`submit` 接收并落盘输入文件后立即返回 `job_id`）。平台设置每服务并发与积压上限、过期清理及请求体上限；外部执行开始后不自动重试，开发者可按 `call_id` 做幂等保护。外部服务仅收到所需参数和追踪 ID；需要区分调用方时，平台提供不可跨服务关联的匿名调用方标识，而不是下游密钥。
+
+### 可选：接收二进制输入文件（视频、音频、文档等）
+
+1. **工具声明（向下兼容）**：工具可在清单中可选声明 `input_files` 数组，每个元素包含 `field`（字段名，如 `video` / `audio` / `file`）、`description`、`required`、`multiple`、`accept`（MIME 通配，如 `["video/*", "audio/*"]`）和可选 `max_size_bytes`。未声明 `input_files` 的现有服务清单序列化结果与原版逐字节一致，不会触发清单变更审核，旧版 worker 无需改动。
+2. **消费侧三种传入方式**（均通过平台统一落盘与校验，对 worker 透明一致）：
+   - **REST 直接 `multipart/form-data`**：向 `POST /v1/capabilities/{capability_id}/{operation}` 直接上传文件字段（字段名与 `input_files[].field` 一致），其他业务参数可放在 JSON 字符串字段 `arguments` 或直接以表单标量字段传入（网关按 `input_schema` 自动做类型转换）。
+   - **两步预上传（推荐用于大视频/大音频及 MCP 调用）**：先向 `POST /v1/capabilities/{capability_id}/input-files` 上传文件（支持 `multipart/form-data` 的 `file` 字段，或原始二进制请求体配 `X-Filename` / `?filename=` 与 `Content-Type`，流式写盘不占内存），获得 `file_id`（有效期 **30 分钟**，仅限当前 MCP Key 针对该服务复用；支持 `DELETE /v1/capabilities/{capability_id}/input-files/{file_id}` 主动删除）。随后在 REST `application/json` 或 MCP `tools/call` 中通过 `{"input_files":{"video":"<file_id>"}, ...}` 引用。
+   - **MCP / JSON 小文件内联 Base64**：对于不方便走 HTTP 上传的 MCP 客户端，可在 `input_files` 中直接传入 `{"filename":"clip.mp3","content_type":"audio/mpeg","content_base64":"…"}`（默认解码上限 **10 MiB**，超过请改用预上传或 multipart）。
+3. **worker 侧流式拉取**：领取调用时若携带输入文件，响应会附带 `inputs: [{"field","file_id","filename","content_type","size_bytes","download_path","expires_at"}]`。worker 使用现有实例租约令牌与 `X-Dispatch-Id` 请求 `GET /v1/external-mcp{download_path}` 流式下载原始字节，无需配置 `APP_BASE_URL`、无需入站端口，也不用把大文件放进 JSON。
+4. **配额与清理**：默认单输入文件上限 **200 MiB**（`EXTERNAL_MCP_MAX_INPUT_BYTES`）、小文件内联上限 **10 MiB**（`EXTERNAL_MCP_MAX_INLINE_INPUT_BYTES`）、共享临时存储配额 **2 GiB**（`EXTERNAL_MCP_STORAGE_QUOTA_BYTES`，输入与输出共用）。随调用上传的临时文件在调用结束或取消时立即清理，预上传文件在 30 分钟后由清理任务自动移除。反代（Nginx/Caddy 等）请按需放宽对应路由的请求体上限。
 
 ### 可选：交付文件（PPTX、PDF 等）
 

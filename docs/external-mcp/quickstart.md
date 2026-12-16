@@ -19,7 +19,12 @@ export MCP_PLATFORM_URL=https://gateway.example.com
 
 **Node.js 22+**：执行 `node nodejs/echo.mjs`，无需安装 npm 依赖。直接使用源码仓库时，入口是 `sdk/nodejs/echo.mjs`。用 `worker.tool(definition, handler)` 声明工具；处理器收到 `arguments` 和 `{ signal, callId, deadlineAt }`，返回 JSON 对象。对可取消的耗时操作应传递 `signal`；不要在事件循环中运行长时间的同步代码，以免阻塞心跳。
 
-**交付文件**：在 Python 的 `async def` 工具处理器中调用 `await worker.upload_file(pptx_path, content_type="application/vnd.openxmlformats-officedocument.presentationml.presentation")`。在 Node.js 处理器中，从第二个参数取 `uploadFile`，调用 `await uploadFile(await openAsBlob(pptxPath), { filename: 'slides.pptx', contentType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' })`（`openAsBlob` 从 `node:fs` 导入）。然后照常返回业务 JSON；SDK 会自动随成功结果上报文件 ID，网关再生成下载链接。具体限制见[文件交付协议](../external-mcp-services.md#可选交付文件pptxpdf-等)。
+**接收二进制输入（视频、音频、文档等）**：
+- 在工具定义中增加可选字段 `input_files`，例如 `[{"field": "media", "description": "视频或音频文件", "required": True, "accept": ["video/*", "audio/*"]}]`（不声明该字段的工具保持原纯 JSON 协议完全不变）。
+- **Python**：在 `async def` 处理器内用 `media = worker.input_file("media")` 获取文件信息，再用 `path = await worker.download_input(media)` 流式落盘（默认自动建临时目录并在调用结束后自动清理；若要交给后台长任务异步处理，传 `dest="path/to/save"` 即可保留），或用 `await worker.read_input_bytes(media)` / `async with worker.stream_input(media)` 读取。完整示例见 `python/media_example.py`。
+- **Node.js**：从处理器第二个参数取 `{ inputFile, inputFiles, downloadInput, downloadInputToFile }`，调用 `const localPath = await downloadInputToFile(inputFile('media'))` 流式落盘，或用 `await downloadInput(media)` 拿到原生 Fetch `Response` 流。完整示例见 `nodejs/media-example.mjs`。
+
+**交付文件**：在 Python 的 `async def` 工具处理器中调用 `await worker.upload_file(pptx_path, content_type="application/vnd.openxmlformats-officedocument.presentationml.presentation")`（内存字节可直接调用 `await worker.upload_bytes(data, filename="report.md", content_type="text/markdown")`）。在 Node.js 处理器中，从第二个参数取 `uploadFile`，调用 `await uploadFile(await openAsBlob(pptxPath), { filename: 'slides.pptx', contentType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' })`（`openAsBlob` 从 `node:fs` 导入，也可直接传 `Buffer` / `Uint8Array`）。然后照常返回业务 JSON；SDK 会自动随成功结果上报文件 ID，网关再生成下载链接。具体限制见[文件交付协议](../external-mcp-services.md#可选交付文件pptxpdf-等)。
 
 `MCP_PLATFORM_URL` 是平台基地址，不带 `/mcp` 或 `/v1` 后缀；本机开发允许 `http://127.0.0.1:8000`。Caddy/Nginx 等生产代理需保留 `Authorization` 请求头、将 `/v1/external-mcp/` 转发至后端，并允许至少 25 秒读取超时。开发预览若带有 VS Code 登录门禁，不是外部无人值守部署入口。
 
@@ -36,6 +41,26 @@ curl -sS "$MCP_PLATFORM_URL/v1/capabilities/ext_<服务ID>/echo" \
   -H "Authorization: Bearer $MCP_CONSUMER_KEY" \
   -H 'Content-Type: application/json' \
   -d '{"text":"hello"}'
+```
+
+若工具声明了 `input_files`（例如 `media`），消费侧支持两种 REST 调用方式，以及 MCP 引用方式：
+
+```bash
+# 方式 A：单次 REST multipart/form-data 直接上传并调用
+curl -sS "$MCP_PLATFORM_URL/v1/capabilities/ext_<服务ID>/inspect_media" \
+  -H "Authorization: Bearer $MCP_CONSUMER_KEY" \
+  -F "media=@demo.mp4;type=video/mp4" \
+  -F "language=zh"
+
+# 方式 B：先预上传获取 file_id（适合大视频/大音频及 MCP 调用），再用 JSON 或 MCP tools/call 传入
+FILE_ID=$(curl -sS "$MCP_PLATFORM_URL/v1/capabilities/ext_<服务ID>/input-files" \
+  -H "Authorization: Bearer $MCP_CONSUMER_KEY" \
+  -F "file=@demo.mp4;type=video/mp4" | python -c "import sys,json; print(json.load(sys.stdin)['file_id'])")
+
+curl -sS "$MCP_PLATFORM_URL/v1/capabilities/ext_<服务ID>/inspect_media" \
+  -H "Authorization: Bearer $MCP_CONSUMER_KEY" \
+  -H 'Content-Type: application/json' \
+  -d "{\"language\":\"zh\",\"input_files\":{\"media\":\"$FILE_ID\"}}"
 ```
 
 ## 4. 下线、恢复与凭证管理
