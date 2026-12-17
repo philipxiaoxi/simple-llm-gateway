@@ -25,6 +25,7 @@ import { MIN_PASSWORD_LENGTH, RISK_LEVELS, cn, errorMessage, formatEmbeddedTimes
 import { FilterBar } from '../components/filter-bar'
 import { InfoMasonry } from '../components/InfoMasonry'
 import { QuotaDetail } from '../components/quota-detail'
+import { UsageIngestCard } from '../components/UsageIngestCard'
 
 const QUOTA_WARN_HIGH = 90
 const QUOTA_WARN_MEDIUM = 70
@@ -2007,7 +2008,11 @@ function AccountDetailPage({
               ) : null}
 
               {account.quota_only ? (
-                <Card className="text-sm text-mist">此账号仅用于查询和展示额度。</Card>
+                account.provider === 'antigravity' ? (
+                  <UsageIngestCard account={account} />
+                ) : (
+                  <Card className="text-sm text-mist">此账号仅用于查询和展示额度。</Card>
+                )
               ) : (
                 <Card className="space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">

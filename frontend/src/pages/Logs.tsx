@@ -1,7 +1,7 @@
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowUp, RefreshCw } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { Pagination } from '../components/Pagination'
 import { Badge, Button, Card, Field, Input, Select } from '../components/ui'
 import { api, type LogItem } from '../lib/api'
@@ -15,7 +15,7 @@ import {
   statusMeta,
   type Tone,
 } from '../lib/logView'
-import { LOG_PAGE_SIZE, cn, formatTime, formatTokens } from '../lib/utils'
+import { LOG_PAGE_SIZE, cn, formatTime, formatTokenCount, formatTokens } from '../lib/utils'
 
 type StatusFilter = '' | 'success' | 'error'
 
@@ -70,6 +70,11 @@ function SessionRow({ item }: { item: LogItem }) {
             {protocolLabel(item.protocol)}
           </Badge>
           <span className="shrink-0 text-xs text-mist lg:hidden">{protocolLabel(item.protocol)}</span>
+          {item.external ? (
+            <Badge tone="info" className="shrink-0">
+              导入
+            </Badge>
+          ) : null}
         </div>
         <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-mist">
           <span className="max-w-[14rem] truncate" title={item.api_key_name || undefined}>
@@ -88,12 +93,29 @@ function SessionRow({ item }: { item: LogItem }) {
           >
             {formatTokens(item)}
           </span>
+          {item.cache_read_tokens ? (
+            <>
+              <span className="text-mist/40">·</span>
+              <span
+                className="tabular-nums"
+                title={`缓存命中 ${item.cache_read_tokens} Token（不计入总量）`}
+              >
+                缓存 {formatTokenCount(item.cache_read_tokens)}
+              </span>
+            </>
+          ) : null}
           <span className="text-mist/40">·</span>
           <span
             className="tabular-nums"
-            title={merged ? `最近一次调用，会话累计 ${item.latency_ms}ms` : undefined}
+            title={
+              item.external
+                ? '本机采集导入，无调用延迟'
+                : merged
+                  ? `最近一次调用，会话累计 ${item.latency_ms}ms`
+                  : undefined
+            }
           >
-            {callLatency}ms
+            {item.external ? '—' : `${callLatency}ms`}
           </span>
           {item.client_ip ? (
             <>
@@ -124,11 +146,12 @@ function SessionRow({ item }: { item: LogItem }) {
 
 export function LogsPage() {
   const queryClient = useQueryClient()
+  const [searchParams] = useSearchParams()
   const { data: accounts = [] } = useQuery({ queryKey: ['key-accounts'], queryFn: api.keyAccounts })
   const { data: keys = [] } = useQuery({ queryKey: ['keys', 'last_used'], queryFn: () => api.keys('last_used') })
-  const [accountId, setAccountId] = useState('')
+  const [accountId, setAccountId] = useState(() => searchParams.get('account_id') || '')
   const [keyId, setKeyId] = useState('')
-  const [protocol, setProtocol] = useState('')
+  const [protocol, setProtocol] = useState(() => searchParams.get('protocol') || '')
   const [status, setStatus] = useState<StatusFilter>('')
   const [search, setSearch] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
@@ -290,6 +313,7 @@ export function LogsPage() {
               <option value="openai_chat">OpenAI Chat</option>
               <option value="openai_responses">Responses</option>
               <option value="anthropic_messages">Anthropic</option>
+              <option value="antigravity">Antigravity</option>
             </Select>
           </Field>
         </div>

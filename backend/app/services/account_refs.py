@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.clock import utcnow
@@ -10,6 +10,7 @@ from app.models import (
     RequestLog,
     SkillClassificationSettings,
     UpstreamAccount,
+    UsageIngestSource,
     VoiceRoom,
 )
 from app.schemas import AccountUsageItemOut, AccountUsageOut
@@ -199,4 +200,5 @@ def detach_account_refs(db: Session, account_id: int) -> None:
         .values(polish_account_id=None, updated_at=now)
     )
     db.execute(update(DeepSeekWebSettings).where(DeepSeekWebSettings.account_id == account_id).values(account_id=None))
+    db.execute(delete(UsageIngestSource).where(UsageIngestSource.account_id == account_id))
     db.flush()

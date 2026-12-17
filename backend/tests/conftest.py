@@ -61,11 +61,13 @@ def client(tmp_path, monkeypatch, request_content_capture) -> TestClient:
     from app.config import reset_settings
     from app.db import reset_db_runtime
     from app.login_gate import login_gate
+    from app.routers.usage_ingest import ingest_gate
     from app.services.gateway_rate_limit import clear_gateway_key_cache, gateway_limiter
 
     reset_settings()
     reset_db_runtime()
     login_gate.reset()
+    ingest_gate.reset()
     gateway_limiter.reset()
     clear_gateway_key_cache()
 

@@ -23,6 +23,7 @@
 - **双协议网关**: 同时提供 OpenAI 与 Anthropic 接口，一份 Key 两种填法
 - **多上游账号**: OpenCode Go、Grok（xAI OAuth）、DeepSeek、智谱（GLM 按量计费，支持额度查询），以及通用 OpenAI / 官方 Anthropic
 - **Google AI Pro / Ultra 额度**: Antigravity 账号仅供后台读取和展示额度，不能绑定网关 API Key 或用于模型调用。已有绑定不再参与路由，其他已绑定上游仍可用。见 [授权与额度说明](docs/antigravity-oauth.md)。
+- **Antigravity 用量采集**: 在电脑上运行只读本地会话日志的采集脚本，通过账号专属令牌把 Antigravity 客户端产生的模型调用次数与 Token 幂等导入请求日志，与网关流量合并统计；只上报用量元数据，不上传对话内容。
 - **管理后台**: 探测上游是否可用、查询额度、拉取模型列表
 - **一键导入**: 分享页按 Key 查询归属，支持 CC Switch 导入
 - **网关代理**: 可将受限网络中的固定上游地址安全地反向接入 Gateway
@@ -361,6 +362,54 @@ npm start
 ```
 
 网关代理只会访问 `config.json` 中声明的 `targetBaseUrl`。在管理后台创建账号时，将上游地址填为 `http://127.0.0.1:8000/r/<route-id>/v1`；Docker 部署则填 `http://gateway:8000/r/<route-id>/v1`。账号的上游 Key 仍只保存在 Gateway。
+
+## Antigravity 用量采集
+
+Antigravity 客户端在本机消耗 Google AI Pro / Ultra 订阅额度，这部分调用不经过网关。用量采集端读取本机 Antigravity 会话日志，把调用次数与 Token 汇总后上报到网关，挂到对应的 Antigravity 上游账号下，与网关自身流量合并统计（不反向代理订阅流量）。
+
+### 原理
+
+- 数据来源：`%USERPROFILE%\.gemini\antigravity\brain\<对话ID>\.system_generated\logs\transcript.jsonl`。只读取带 `input_tokens` 的模型调用步骤，按 `(对话ID, 上海自然日, 模型)` 聚合为用量桶；`CHECKPOINT` 上下文压缩步骤记为 `antigravity-checkpoint`。
+- 缓存命中的 Token 单独存为 `cache_read_tokens`，不计入 `prompt_tokens` / `total_tokens`。
+- 每条桶记录有稳定 `external_id`，服务端按它幂等 upsert：重复上报不会重复计数，删除本地对话后服务端保留最后数值。
+- 导入记录没有真实延迟，不计入概览的平均延迟、P95 和延迟直方图；历史日期导入后服务端会立即重算对应日聚合和概览快照。
+
+### 在账号详情页生成令牌
+
+1. 在「上游账号」打开一个 Antigravity 账号。
+2. 在「本机采集端」卡片中点击「新建采集端」，输入名称（如「家里电脑」）。
+3. 保存弹窗里的一次性令牌（`agy-...`）和一键安装命令；令牌只明文显示一次，关闭后无法再次查看。
+4. 多台电脑或多 Google 账号可分别创建采集端，每个令牌绑定当前账号，采集端无需配置 `account_id`。
+
+### 一键安装（Windows）
+
+以普通当前用户运行 PowerShell（不需要管理员）：
+
+```powershell
+iwr https://你的站点/downloads/install-antigravity-collector.ps1 -OutFile $env:TEMP\agy.ps1; powershell -ExecutionPolicy Bypass -File $env:TEMP\agy.ps1 -Server https://你的站点 -Token agy-xxxx
+```
+
+安装脚本会下载采集脚本到 `%APPDATA%\agy-usage\`，写入 `config.json`，调用 `/api/usage/ingest/ping` 自检，首次执行 `--full` 回填历史数据，并注册计划任务 `AgyUsageCollector`（登录时触发且每 10 分钟运行，`pythonw.exe` 无窗口）。需本机安装 Python 3.9+。
+
+### 手动运行
+
+```powershell
+python "$env:APPDATA\agy-usage\antigravity_usage_collector.py" --server https://你的站点 --token agy-xxxx --once
+```
+
+也支持 `--dry-run` 只打印本地汇总表、`--full` 强制重读全部会话、`--brain-dir` / `--state` 自定义目录，以及环境变量 `AGY_USAGE_SERVER` / `AGY_USAGE_TOKEN`。
+
+### 卸载
+
+```powershell
+powershell -ExecutionPolicy Bypass -File "$env:APPDATA\agy-usage\install-antigravity-collector.ps1" -Uninstall
+```
+
+或重新下载安装脚本后加 `-Uninstall` 参数；卸载会删除计划任务 `AgyUsageCollector` 与 `%APPDATA%\agy-usage\` 目录，已导入到网关的请求记录会保留。
+
+### 隐私说明
+
+采集端只上报模型名、Token 数、起止时间与对话 ID；**不上传任何对话内容、提示词、回复正文或文件**。网关仅保存用于统计的用量元数据，记录页显示「导入」标记，不含对话内容。
 
 ## 安全中心
 

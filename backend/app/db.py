@@ -80,10 +80,29 @@ def init_db() -> None:
     _migrate_generation_capabilities(engine)
     _ensure_info_items_source_nullable(engine)
     _ensure_request_logs_have_no_parent_fks(engine)
+    _ensure_usage_ingest_columns(engine)
     _migrate_antigravity_default_base_url(engine)
     _ensure_knowledge_fts(engine)
     _ensure_security_tables(engine)
     _seed_admin_roles(engine)
+
+
+def _ensure_usage_ingest_columns(engine: Engine) -> None:
+    """Antigravity 本机用量导入所需的请求日志列与唯一索引（幂等）。"""
+    with engine.begin() as connection:
+        columns = {row[1] for row in connection.execute(text("PRAGMA table_info(request_logs)"))}
+        if not columns:
+            return
+        if "external_id" not in columns:
+            connection.execute(text("ALTER TABLE request_logs ADD COLUMN external_id VARCHAR(200)"))
+        if "cache_read_tokens" not in columns:
+            connection.execute(text("ALTER TABLE request_logs ADD COLUMN cache_read_tokens INTEGER"))
+        connection.execute(
+            text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS ix_request_logs_external_id "
+                "ON request_logs (external_id)"
+            )
+        )
 
 
 def _migrate_antigravity_default_base_url(engine: Engine) -> None:

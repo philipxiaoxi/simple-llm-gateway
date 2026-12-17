@@ -311,6 +311,7 @@ class ModelAlias(Base):
 
 class RequestLog(Base):
     __tablename__ = "request_logs"
+    __table_args__ = (Index("ix_request_logs_external_id", "external_id", unique=True),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     account_id: Mapped[int] = mapped_column(Integer, index=True, nullable=False)
@@ -354,6 +355,10 @@ class RequestLog(Base):
     # 由 User-Agent 解析出的客户端标识（如 curl、OpenAI SDK）；认不出则为空
     client_name: Mapped[str | None] = mapped_column(String(64), nullable=True)
     reasoning_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # 外部导入去重键：agy:<对话ID>:<YYYY-MM-DD>:<model>；网关自身流量为 NULL
+    external_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    # 缓存命中的输入 Token（不计入 prompt/total）
+    cache_read_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True, nullable=False)
     updated_at: Mapped[datetime | None] = mapped_column(DateTime, index=True, nullable=True)
 
@@ -372,6 +377,26 @@ class RequestLog(Base):
         cascade="all, delete-orphan",
         order_by="RequestLogMessage.seq",
     )
+
+
+class UsageIngestSource(Base):
+    """本机用量采集端：一个令牌绑定一个上游账号。"""
+
+    __tablename__ = "usage_ingest_sources"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    account_id: Mapped[int] = mapped_column(
+        ForeignKey("upstream_accounts.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    name: Mapped[str] = mapped_column(String(64), nullable=False)  # 如「家里电脑」
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)  # crypto.hash_api_key
+    token_prefix: Mapped[str] = mapped_column(String(16), nullable=False)  # crypto.key_prefix
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    last_client_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    last_batch_rows: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
 
 
 class RequestLogMessage(Base):

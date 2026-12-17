@@ -242,59 +242,77 @@ export function LogDetailPage() {
         <span className="text-mist">
           合计 <span className="font-medium text-paper tabular-nums">{formatTokenCount(totalTokens)}</span>
         </span>
+        {data.cache_read_tokens ? (
+          <span className="text-mist" title={`缓存命中 ${data.cache_read_tokens} Token（不计入总量）`}>
+            缓存命中{' '}
+            <span className="font-medium text-paper tabular-nums">{formatTokenCount(data.cache_read_tokens)}</span>
+            <span className="ml-1 text-xs">（不计入总量）</span>
+          </span>
+        ) : null}
         <span className="text-mist">
-          耗时 <span className="font-medium text-paper tabular-nums">{data.latency_ms}ms</span>
+          耗时{' '}
+          <span className="font-medium text-paper tabular-nums">
+            {data.external ? '—' : `${data.latency_ms}ms`}
+          </span>
         </span>
         <span className="text-mist">
           HTTP <span className="font-mono font-medium text-paper tabular-nums">{data.http_status}</span>
         </span>
       </div>
 
-      <div className="flex gap-1 overflow-x-auto border-b border-line">
-        {visibleTabs.map((item) => (
-          <button
-            key={item.key}
-            type="button"
-            onClick={() => setTab(item.key)}
-            className={cn(
-              'min-h-11 shrink-0 border-b-2 px-4 text-sm font-medium transition',
-              tab === item.key ? 'border-signal text-signal' : 'border-transparent text-mist hover:text-paper',
-            )}
-          >
-            {item.label}
-          </button>
-        ))}
-      </div>
-
-      {!messagesReady ? (
-        <div className="px-4 py-16 text-center text-sm text-mist">加载会话内容…</div>
-      ) : tab === 'conversation' ? (
-        <LogConversation
-          log={data}
-          messages={loaded}
-          turnsOutline={turnsOutline}
-          onPreviewTurn={openTurnPreview}
-          onLoadOlder={loadOlder}
-          loadingOlder={loadingOlder}
-          hasOlder={hasOlder}
-        />
-      ) : tab === 'trajectory' ? (
-        <LogTrajectory
-          log={data}
-          messages={loaded}
-          turnsOutline={turnsOutline}
-          onPreviewTurn={openTurnPreview}
-          onLoadOlder={loadOlder}
-          loadingOlder={loadingOlder}
-          hasOlder={hasOlder}
-        />
+      {data.external ? (
+        <Card className="text-sm text-mist">
+          此记录由本机采集端从 Antigravity 会话日志汇总导入，仅含用量，不含对话内容。
+        </Card>
       ) : (
-        <LogContent log={data} messages={loaded} />
+        <>
+          <div className="flex gap-1 overflow-x-auto border-b border-line">
+            {visibleTabs.map((item) => (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => setTab(item.key)}
+                className={cn(
+                  'min-h-11 shrink-0 border-b-2 px-4 text-sm font-medium transition',
+                  tab === item.key ? 'border-signal text-signal' : 'border-transparent text-mist hover:text-paper',
+                )}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+
+          {!messagesReady ? (
+            <div className="px-4 py-16 text-center text-sm text-mist">加载会话内容…</div>
+          ) : tab === 'conversation' ? (
+            <LogConversation
+              log={data}
+              messages={loaded}
+              turnsOutline={turnsOutline}
+              onPreviewTurn={openTurnPreview}
+              onLoadOlder={loadOlder}
+              loadingOlder={loadingOlder}
+              hasOlder={hasOlder}
+            />
+          ) : tab === 'trajectory' ? (
+            <LogTrajectory
+              log={data}
+              messages={loaded}
+              turnsOutline={turnsOutline}
+              onPreviewTurn={openTurnPreview}
+              onLoadOlder={loadOlder}
+              loadingOlder={loadingOlder}
+              hasOlder={hasOlder}
+            />
+          ) : (
+            <LogContent log={data} messages={loaded} />
+          )}
+        </>
       )}
 
       <div className="text-right text-xs text-mist">
         {messageCountText(data)}
-        {loaded.length < total ? ` · 已加载 ${loaded.length} / ${total} 条消息` : null}
+        {!data.external && loaded.length < total ? ` · 已加载 ${loaded.length} / ${total} 条消息` : null}
       </div>
 
       {previewTurn ? (

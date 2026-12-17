@@ -272,6 +272,35 @@ export type AccountUsage = {
   risks: string[]
 }
 
+export type UsageSource = {
+  id: number
+  account_id: number
+  name: string
+  token_prefix: string
+  enabled: boolean
+  last_seen_at: string | null
+  last_ip: string | null
+  last_client_version: string | null
+  last_batch_rows: number | null
+  created_at: string
+}
+
+export type UsageSourceCreated = UsageSource & { token: string }
+
+export type UsageSummaryItem = {
+  calls: number
+  input_tokens: number
+  output_tokens: number
+  cache_read_tokens: number
+}
+
+export type UsageSummary = UsageSummaryItem & {
+  account_id: number
+  days: number
+  daily: (UsageSummaryItem & { day: string })[]
+  models: (UsageSummaryItem & { model: string })[]
+}
+
 export type SkillClassificationSettings = {
   account_id: number | null
   account_name: string | null
@@ -450,6 +479,8 @@ export type LogItem = {
   prompt_tokens: number | null
   completion_tokens: number | null
   total_tokens: number | null
+  cache_read_tokens?: number | null
+  external?: boolean
   latency_ms: number
   last_latency_ms?: number | null
   client_ip?: string | null
@@ -1148,6 +1179,24 @@ export const api = {
     request<Account>(`/api/admin/accounts/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
   deleteAccount: (id: number) => request<{ ok: boolean }>(`/api/admin/accounts/${id}`, { method: 'DELETE' }),
   accountUsage: (id: number) => request<AccountUsage>(`/api/admin/accounts/${id}/usage`),
+  usageSources: (accountId: number) =>
+    request<UsageSource[]>(`/api/admin/accounts/${accountId}/usage-sources`),
+  createUsageSource: (accountId: number, name: string) =>
+    request<UsageSourceCreated>(`/api/admin/accounts/${accountId}/usage-sources`, {
+      method: 'POST',
+      body: JSON.stringify({ name }),
+    }),
+  updateUsageSource: (accountId: number, sourceId: number, payload: { name?: string; enabled?: boolean }) =>
+    request<UsageSource>(`/api/admin/accounts/${accountId}/usage-sources/${sourceId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  deleteUsageSource: (accountId: number, sourceId: number) =>
+    request<{ ok: boolean }>(`/api/admin/accounts/${accountId}/usage-sources/${sourceId}`, {
+      method: 'DELETE',
+    }),
+  usageSummary: (accountId: number, days = 30) =>
+    request<UsageSummary>(`/api/admin/accounts/${accountId}/usage-summary?days=${days}`),
   exportAccounts: (password: string) =>
     request<Record<string, unknown>>('/api/admin/accounts/export', {
       method: 'POST',

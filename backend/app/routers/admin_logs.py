@@ -54,6 +54,8 @@ _LIST_COLUMNS = (
     RequestLog.prompt_tokens,
     RequestLog.completion_tokens,
     RequestLog.total_tokens,
+    RequestLog.cache_read_tokens,
+    RequestLog.external_id,
     RequestLog.latency_ms,
     RequestLog.last_latency_ms,
     RequestLog.turn_count,

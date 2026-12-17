@@ -52,13 +52,15 @@ _TOKEN_EXPR = func.coalesce(
 )
 _FAIL_EXPR = func.coalesce(func.sum(case((RequestLog.status == "error", 1), else_=0)), 0)
 _CALLS_EXPR = func.coalesce(func.sum(func.coalesce(RequestLog.turn_count, 1)), 0)
-_LATENCY_EXPR = func.coalesce(
+_BASE_LATENCY_EXPR = func.coalesce(
     RequestLog.last_latency_ms,
     case(
         (func.coalesce(RequestLog.turn_count, 1) <= 1, RequestLog.latency_ms),
         else_=None,
     ),
 )
+# Antigravity 用量由本机采集导入，没有真实延迟，排除在均值/P95/直方图之外
+_LATENCY_EXPR = case((RequestLog.protocol == "antigravity", None), else_=_BASE_LATENCY_EXPR)
 _LATENCY_OK_EXPR = case((RequestLog.status != "error", _LATENCY_EXPR), else_=None)
 _LATENCY_SUM_EXPR = func.coalesce(func.sum(_LATENCY_OK_EXPR), 0)
 _LATENCY_COUNT_EXPR = func.count(_LATENCY_OK_EXPR)
@@ -287,6 +289,22 @@ def _rollup_range(db: Session) -> tuple[date, date] | None:
     today = datetime.now(SHANGHAI_TZ).date()
     oldest = max(today - timedelta(days=ROLLUP_MAX_DAYS - 1), to_shanghai(earliest).date())
     return oldest, today
+
+
+def recompute_days(db: Session, days: set[date]) -> None:
+    """外部导入改动了历史日期时立即重算这些日聚合并刷新快照（今天由常规任务处理）。"""
+    today = datetime.now(SHANGHAI_TZ).date()
+    past = sorted(d for d in days if d < today)
+    for day in past:
+        with STATS_SCAN_LOCK:
+            try:
+                data = _compute_day_rollup(db, day)
+            finally:
+                db.rollback()
+        _write_rollup(db, day, data)
+    if past:
+        for n in SNAPSHOT_DAYS:
+            refresh_snapshot_from_rollups(db, n)
 
 
 def ensure_daily_rollups(db: Session) -> None:

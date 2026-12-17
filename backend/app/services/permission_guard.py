@@ -153,6 +153,9 @@ ROUTE_OVERRIDES: dict[tuple[str, str], str] = {
     ("PATCH", "/api/admin/accounts/{account_id}/models/{model_id:path}"): "accounts:models_manage",
     ("DELETE", "/api/admin/accounts/{account_id}/models/custom/{model_id:path}"): "accounts:models_manage",
     ("GET", "/api/admin/accounts/{account_id}/oauth/start"): "accounts:update",
+    ("POST", "/api/admin/accounts/{account_id}/usage-sources"): "accounts:update",
+    ("PATCH", "/api/admin/accounts/{account_id}/usage-sources/{source_id}"): "accounts:update",
+    ("DELETE", "/api/admin/accounts/{account_id}/usage-sources/{source_id}"): "accounts:update",
     # API Key
     ("GET", "/api/admin/keys/{key_id}"): "keys:reveal",
     ("GET", "/api/admin/keys/{key_id}/cc-switch"): "keys:cc_switch",
@@ -435,8 +438,10 @@ EXEMPT_PATHS = frozenset(
     {
         "/api/admin/login",
         "/api/admin/me",
+        "/api/admin/me/oidc",
         "/api/admin/me/nav-tabs",
         "/api/admin/me/preferences",
+        "/api/admin/oauth/callback",
         "/api/admin/oauth/grok/callback",
         "/api/admin/security/beacon",
         # 服务目录只返回能力元数据，供广场与 MCP Key 授权页使用；可见性由前端按各能力权限过滤

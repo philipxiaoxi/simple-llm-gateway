@@ -53,6 +53,7 @@ from app.routers import (
     admin_skill_bundles,
     admin_skills,
     admin_tools,
+    admin_usage_ingest,
     admin_users,
     capabilities_public,
     diagrams_public,
@@ -69,6 +70,7 @@ from app.routers import (
     public_gate,
     share,
     sites_public,
+    usage_ingest,
     voice_rooms,
 )
 from app.seed import seed_admin, seed_desktop_tools, seed_skill_categories
@@ -216,6 +218,7 @@ for admin_router in (
     admin_users.router,
     admin_roles.router,
     admin_accounts.router,
+    admin_usage_ingest.router,
     admin_assistant.router,
     admin_benchmark.router,
     admin_benchmark_groups.router,
@@ -315,6 +318,8 @@ app.include_router(offline.icon_router, prefix="/api/public/offline")
 app.include_router(offline.download_router, prefix="/api/offline")
 app.include_router(voice_rooms.public_router)
 app.include_router(voice_rooms.router)
+app.include_router(usage_ingest.router)
+app.include_router(usage_ingest.download_router)
 _mcp_asgi_app = build_mcp_app()
 app.mount("/mcp", _mcp_asgi_app)
 # 无尾斜杠的 /mcp 走显式路由，避免落到 SPA 兜底变 404

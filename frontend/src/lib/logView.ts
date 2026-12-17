@@ -5,12 +5,14 @@ export const PROTOCOL_LABELS: Record<string, string> = {
   openai_chat: 'OpenAI Chat',
   openai_responses: 'Responses',
   anthropic_messages: 'Anthropic',
+  antigravity: 'Antigravity',
 }
 
 export const PROTOCOL_ENTRY: Record<string, string> = {
   openai_chat: 'POST /v1/chat/completions',
   openai_responses: 'POST /v1/responses',
   anthropic_messages: 'POST /v1/messages',
+  antigravity: '本机采集导入',
 }
 
 export function protocolLabel(protocol: string) {
@@ -191,6 +193,34 @@ export type ExecutionStep = { key: string; label: string; detail: string; tone: 
 
 export function buildExecutionSteps(log: LogItem): ExecutionStep[] {
   const meta = statusMeta(log.status)
+  if (log.protocol === 'antigravity') {
+    const failed = log.status !== 'success' || log.http_status >= 400
+    const imported: ExecutionStep[] = [
+      {
+        key: 'client',
+        label: 'Antigravity 客户端调用',
+        detail: log.model || '—',
+        tone: failed ? 'bad' : 'ok',
+        hint: '由 Antigravity 客户端在本机消耗订阅额度',
+      },
+      {
+        key: 'collector',
+        label: '本机采集端上报',
+        detail: log.api_key_name || '—',
+        tone: failed ? 'bad' : 'ok',
+        hint: '只上报用量，不含对话内容',
+      },
+      {
+        key: 'account',
+        label: '归属上游账号',
+        detail: accountText(log),
+        tone: failed ? 'bad' : 'ok',
+        hint: '导入记录保留在本站请求日志中',
+      },
+    ]
+    if (failed && log.error_message) imported[0].hint = log.error_message
+    return imported
+  }
   const chain = log.model_chain
   const steps: ExecutionStep[] = [
     {

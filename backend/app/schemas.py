@@ -435,6 +435,60 @@ class AccountUsageOut(BaseModel):
     risks: list[str] = Field(default_factory=list)
 
 
+class UsageSourceOut(BaseModel):
+    id: int
+    account_id: int
+    name: str
+    token_prefix: str
+    enabled: bool = True
+    last_seen_at: datetime | None = None
+    last_ip: str | None = None
+    last_client_version: str | None = None
+    last_batch_rows: int | None = None
+    created_at: datetime
+
+
+class UsageSourceCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+
+
+class UsageSourceCreated(UsageSourceOut):
+    token: str
+
+
+class UsageSourceUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=64)
+    enabled: bool | None = None
+
+
+class UsageSummaryItemOut(BaseModel):
+    calls: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read_tokens: int = 0
+
+
+class UsageSummaryDayOut(UsageSummaryItemOut):
+    day: str
+
+
+class UsageSummaryModelOut(UsageSummaryItemOut):
+    model: str
+
+
+class UsageSummaryOut(UsageSummaryItemOut):
+    account_id: int
+    days: int
+    daily: list[UsageSummaryDayOut] = Field(default_factory=list)
+    models: list[UsageSummaryModelOut] = Field(default_factory=list)
+
+
+class UsageIngestRequest(BaseModel):
+    client: str | None = None
+    version: str | None = None
+    rows: list[dict[str, Any]] = Field(default_factory=list)
+
+
 class SkillClassificationSettingsOut(BaseModel):
     account_id: int | None = None
     account_name: str | None = None
@@ -643,6 +697,10 @@ class LogOut(BaseModel):
     prompt_tokens: int | None
     completion_tokens: int | None
     total_tokens: int | None
+    # 缓存命中的输入 Token（不计入 prompt/total）
+    cache_read_tokens: int | None = None
+    # 是否由外部采集端导入（如 Antigravity 本机用量）
+    external: bool = False
     # latency_ms 为会话累计耗时；last_latency_ms 为最近一次调用耗时（历史合并行可能为空）
     latency_ms: int
     last_latency_ms: int | None = None

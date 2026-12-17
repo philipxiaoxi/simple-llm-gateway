@@ -21,6 +21,7 @@ RUN apt-get update \
 COPY backend/requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir --index-url ${PIP_INDEX_URL} -r /tmp/requirements.txt
 COPY backend /app
+COPY scripts/antigravity_usage_collector.py scripts/install-antigravity-collector.ps1 /app/scripts/
 COPY sdk/python/ /app/sdk/python/
 COPY sdk/nodejs/ /app/sdk/nodejs/
 COPY docs/external-mcp-services.md /app/docs/external-mcp-services.md
