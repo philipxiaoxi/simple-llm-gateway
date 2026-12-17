@@ -37,7 +37,7 @@
 ## 1. 设计决策（已和用户确认）
 
 1. **归属**：导入记录挂在对应的 Antigravity 上游账号下（`account_id`/`account_name`），Claude 模型也算（同样消耗 Google 订阅额度），`model` 保留真实名。
-2. **缓存 Token 单独存**：新增 `cache_read_tokens` 列，**不计入** `prompt_tokens`/`total_tokens`。
+2. **缓存 Token 单独存并对齐口径**：新增 `cache_read_tokens` 列用于明细展示；与其他模型（OpenAI `prompt_tokens` 包含缓存命中）对齐，`prompt_tokens = input_tokens + cache_read_tokens`，`total_tokens = prompt_tokens + output_tokens`。
 3. **账号映射用「采集令牌」**：在 Antigravity 账号详情页生成令牌，令牌本身绑定账号 → 采集端无需配置 `account_id`，多 Google 账号 / 多电脑天然支持。
 4. **聚合粒度**：每行 = `(对话ID, 上海自然日, 模型)` 一个桶，`turn_count` = 调用次数（与网关「按会话聚合」的风格一致，避免 1 次调用 1 行刷屏）。
 5. **幂等**：采集端每次上报桶的**绝对值**（从整份 transcript 重算），服务端按 `external_id` upsert；重复上报不重复计数，删除本地对话后服务端保留最后值。

@@ -167,9 +167,9 @@ export function UsageIngestCard({ account }: { account: Account }) {
               <TokenStat label="输入 Token" value={summary?.input_tokens ?? 0} />
               <TokenStat label="输出 Token" value={summary?.output_tokens ?? 0} />
               <TokenStat
-                label="缓存命中"
+                label="其中缓存命中"
                 value={summary?.cache_read_tokens ?? 0}
-                hint="缓存命中的输入 Token，不计入总量"
+                hint="缓存命中的输入 Token，已计入输入 Token 与总量"
               />
             </div>
             {summary?.models.length ? (

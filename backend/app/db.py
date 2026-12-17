@@ -4,6 +4,7 @@ import contextlib
 import time
 import traceback
 from collections.abc import Generator
+from datetime import date
 
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import Engine
@@ -81,6 +82,7 @@ def init_db() -> None:
     _ensure_info_items_source_nullable(engine)
     _ensure_request_logs_have_no_parent_fks(engine)
     _ensure_usage_ingest_columns(engine)
+    _migrate_antigravity_usage_cache_in_prompt(engine)
     _migrate_antigravity_default_base_url(engine)
     _ensure_knowledge_fts(engine)
     _ensure_security_tables(engine)
@@ -103,6 +105,65 @@ def _ensure_usage_ingest_columns(engine: Engine) -> None:
                 "ON request_logs (external_id)"
             )
         )
+
+
+def _migrate_antigravity_usage_cache_in_prompt(engine: Engine) -> None:
+    """一次性把旧 Antigravity 导入行对齐为「缓存命中计入输入/总量」口径。"""
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "CREATE TABLE IF NOT EXISTS app_migrations "
+                "(key VARCHAR(64) PRIMARY KEY, applied_at DATETIME)"
+            )
+        )
+        done = connection.execute(
+            text("SELECT 1 FROM app_migrations WHERE key = :key"),
+            {"key": "antigravity_cache_in_prompt_v1"},
+        ).first()
+        if done is not None:
+            return
+        columns = {row[1] for row in connection.execute(text("PRAGMA table_info(request_logs)"))}
+        affected_days: list[str] = []
+        if {"cache_read_tokens", "external_id"} <= columns:
+            affected_days = [
+                str(row[0])
+                for row in connection.execute(
+                    text(
+                        "SELECT DISTINCT strftime('%Y-%m-%d', created_at, '+8 hours') "
+                        "FROM request_logs "
+                        "WHERE protocol = 'antigravity' AND external_id IS NOT NULL "
+                        "AND COALESCE(cache_read_tokens, 0) > 0"
+                    )
+                ).fetchall()
+                if row[0]
+            ]
+            connection.execute(
+                text(
+                    "UPDATE request_logs SET "
+                    "prompt_tokens = COALESCE(prompt_tokens, 0) + COALESCE(cache_read_tokens, 0), "
+                    "total_tokens = COALESCE("
+                    "total_tokens, COALESCE(prompt_tokens, 0) + COALESCE(completion_tokens, 0)"
+                    ") + COALESCE(cache_read_tokens, 0) "
+                    "WHERE protocol = 'antigravity' AND external_id IS NOT NULL "
+                    "AND COALESCE(cache_read_tokens, 0) > 0"
+                )
+            )
+        connection.execute(
+            text(
+                "INSERT OR IGNORE INTO app_migrations (key, applied_at) VALUES (:key, :applied_at)"
+            ),
+            {"key": "antigravity_cache_in_prompt_v1", "applied_at": utcnow()},
+        )
+    if affected_days:
+        from app.services.dashboard_stats import recompute_days
+
+        session = Session(bind=engine)
+        try:
+            recompute_days(session, {date.fromisoformat(day) for day in affected_days})
+        except Exception:
+            session.rollback()
+        finally:
+            session.close()
 
 
 def _migrate_antigravity_default_base_url(engine: Engine) -> None:

@@ -98,7 +98,7 @@ function SessionRow({ item }: { item: LogItem }) {
               <span className="text-mist/40">·</span>
               <span
                 className="tabular-nums"
-                title={`缓存命中 ${item.cache_read_tokens} Token（不计入总量）`}
+                title={`缓存命中 ${item.cache_read_tokens} Token（已计入输入与总量）`}
               >
                 缓存 {formatTokenCount(item.cache_read_tokens)}
               </span>

@@ -23,8 +23,8 @@ Antigravity（Google AI Pro / Ultra）账号在本站仅用于查询和展示额
 #### Acceptance Criteria
 
 1. 导入记录使用 `protocol="antigravity"`，`account_id` / `account_name` / `account_source` 取令牌绑定账号。
-2. `prompt_tokens` / `completion_tokens` / `total_tokens` 来自 `input_tokens` / `output_tokens`，`total_tokens = input + output`，不含缓存。
-3. `cache_read_tokens` 独立列保存；`turn_count` 为桶内调用次数。
+2. 与其他模型的口径对齐：`prompt_tokens = input_tokens + cache_read_tokens`，`completion_tokens = output_tokens`，`total_tokens = prompt_tokens + completion_tokens`（缓存命中计入输入/总量）。
+3. `cache_read_tokens` 独立列保存用于明细展示（是输入 Token 的子集）；`turn_count` 为桶内调用次数。
 4. `created_at` / `updated_at` 为桶内首次 / 最后一次调用时间（UTC naive）。
 
 ### Requirement 2 幂等上报

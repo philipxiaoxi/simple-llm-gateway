@@ -188,14 +188,16 @@ def _apply_rows(
 
     for item in valid_rows:
         external_id = item["external_id"]
-        total_tokens = item["input_tokens"] + item["output_tokens"]
+        # 与其他模型的 OpenAI 口径对齐：prompt_tokens 包含缓存命中的输入 Token
+        prompt_tokens = item["input_tokens"] + item["cache_read_tokens"]
+        total_tokens = prompt_tokens + item["output_tokens"]
         row = existing.get(external_id)
         if row is not None:
             if row.account_id != account.id:
                 rejected.append({"external_id": external_id, "reason": "记录已归属其他账号"})
                 continue
             changed = (
-                row.prompt_tokens != item["input_tokens"]
+                row.prompt_tokens != prompt_tokens
                 or row.completion_tokens != item["output_tokens"]
                 or row.total_tokens != total_tokens
                 or row.cache_read_tokens != item["cache_read_tokens"]
@@ -207,7 +209,7 @@ def _apply_rows(
                 unchanged += 1
                 continue
             old_created_at = row.created_at
-            row.prompt_tokens = item["input_tokens"]
+            row.prompt_tokens = prompt_tokens
             row.completion_tokens = item["output_tokens"]
             row.total_tokens = total_tokens
             row.cache_read_tokens = item["cache_read_tokens"]
@@ -232,7 +234,7 @@ def _apply_rows(
             stream=False,
             status="success",
             http_status=200,
-            prompt_tokens=item["input_tokens"],
+            prompt_tokens=prompt_tokens,
             completion_tokens=item["output_tokens"],
             total_tokens=total_tokens,
             cache_read_tokens=item["cache_read_tokens"],

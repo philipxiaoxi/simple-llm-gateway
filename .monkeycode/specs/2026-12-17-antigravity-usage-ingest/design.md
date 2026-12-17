@@ -41,6 +41,7 @@ graph LR
 - 行校验失败进入 `rejected` 列表，不影响同批其它行；请求级非法 JSON/结构返回 422，行数 > 2000 或体积 > 5 MB 返回 413。
 - `external_id` 必须以 `agy:` 开头且 ≤200 字符；数值非负且 ≤1e9；时间可解析且不晚于当前时间 10 分钟；`first_at <= last_at`。
 - 已有行若 `account_id` 不同则拒绝；字段未变化计入 `unchanged`；变化才更新 token/turn_count/时间并计入受影响的上海自然日；插入触发唯一索引冲突时回滚重试一次更新。
+- Token 口径与其他模型对齐：`prompt_tokens = input_tokens + cache_read_tokens`，`total_tokens = prompt_tokens + output_tokens`；`cache_read_tokens` 单独保存用于明细展示。旧导入行通过 `app_migrations` 一次性迁移补齐并重算日聚合。
 - 提交后更新 `last_seen_at/last_ip/last_client_version/last_batch_rows`，调用 `dashboard_stats.recompute_days`（失败只记日志）。
 
 ### 统计口径

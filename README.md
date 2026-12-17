@@ -370,7 +370,7 @@ Antigravity 客户端在本机消耗 Google AI Pro / Ultra 订阅额度，这部
 ### 原理
 
 - 数据来源：`%USERPROFILE%\.gemini\antigravity\brain\<对话ID>\.system_generated\logs\transcript.jsonl`。只读取带 `input_tokens` 的模型调用步骤，按 `(对话ID, 上海自然日, 模型)` 聚合为用量桶；`CHECKPOINT` 上下文压缩步骤记为 `antigravity-checkpoint`。
-- 缓存命中的 Token 单独存为 `cache_read_tokens`，不计入 `prompt_tokens` / `total_tokens`。
+- 缓存命中的 Token 单独存为 `cache_read_tokens` 用于明细展示，同时按其他模型的口径计入 `prompt_tokens` / `total_tokens`（即 `input_tokens` 为非缓存输入，`prompt_tokens = input_tokens + cache_read_tokens`）。
 - 每条桶记录有稳定 `external_id`，服务端按它幂等 upsert：重复上报不会重复计数，删除本地对话后服务端保留最后数值。
 - 导入记录没有真实延迟，不计入概览的平均延迟、P95 和延迟直方图；历史日期导入后服务端会立即重算对应日聚合和概览快照。
 

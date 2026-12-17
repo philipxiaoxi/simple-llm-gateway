@@ -243,10 +243,10 @@ export function LogDetailPage() {
           合计 <span className="font-medium text-paper tabular-nums">{formatTokenCount(totalTokens)}</span>
         </span>
         {data.cache_read_tokens ? (
-          <span className="text-mist" title={`缓存命中 ${data.cache_read_tokens} Token（不计入总量）`}>
+          <span className="text-mist" title={`缓存命中 ${data.cache_read_tokens} Token（已计入输入与总量）`}>
             缓存命中{' '}
             <span className="font-medium text-paper tabular-nums">{formatTokenCount(data.cache_read_tokens)}</span>
-            <span className="ml-1 text-xs">（不计入总量）</span>
+            <span className="ml-1 text-xs">（已计入输入与总量）</span>
           </span>
         ) : null}
         <span className="text-mist">
