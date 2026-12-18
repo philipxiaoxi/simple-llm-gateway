@@ -82,7 +82,14 @@ export function AssistantHistoryDialog({
                     <MessageSquare size={14} />
                   </span>
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm text-paper">{conversation.title}</span>
+                    <span className="flex items-center gap-1.5">
+                      <span className="truncate text-sm text-paper">{conversation.title}</span>
+                      {conversation.running ? (
+                        <span className="shrink-0 rounded-full border border-signal/35 bg-signal/10 px-1.5 py-0.5 text-[9px] text-signal">
+                          执行中
+                        </span>
+                      ) : null}
+                    </span>
                     <span className="mt-0.5 block truncate text-[11px] text-mist-soft">
                       {conversation.message_count} 条消息 · {formatTime(conversation.updated_at)}
                     </span>

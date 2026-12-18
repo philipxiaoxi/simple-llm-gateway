@@ -29,6 +29,7 @@ class ExternalMcpService(Base):
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime)
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime)
     heartbeat_since: Mapped[datetime | None] = mapped_column(DateTime)
+    allow_assistant: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
 
 class ExternalMcpHeartbeat(Base):
@@ -1653,6 +1654,11 @@ class AssistantSettings(Base):
     max_tokens: Mapped[int] = mapped_column(Integer, default=16384, nullable=False)
     max_tool_rounds: Mapped[int] = mapped_column(Integer, default=20, nullable=False)
     history_message_limit: Mapped[int] = mapped_column(Integer, default=300, nullable=False)
+    allow_external_mcp: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    external_mcp_allowlist_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    allow_deepseek_web: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    allow_deepseek_media: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    model_presets_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
     updated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
@@ -1682,8 +1688,39 @@ class AssistantConversation(Base):
         ForeignKey("admins.id", ondelete="CASCADE"), index=True, nullable=False
     )
     title: Mapped[str] = mapped_column(String(200), default="新对话", nullable=False)
+    override_account_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    override_model: Mapped[str] = mapped_column(String(256), default="", nullable=False)
+    enabled_skills_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    context_summary: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    summary_until_message_id: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+
+class AssistantAttachment(Base):
+    """助手会话附件（用户上传的文件/图片，或工具产出可接力的产物引用）。"""
+
+    __tablename__ = "assistant_attachments"
+    __table_args__ = (
+        Index("ix_assistant_attachments_admin_conv", "admin_id", "conversation_id"),
+        Index("ix_assistant_attachments_expires_at", "expires_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    admin_id: Mapped[int] = mapped_column(
+        ForeignKey("admins.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    conversation_id: Mapped[str | None] = mapped_column(
+        ForeignKey("assistant_conversations.id", ondelete="CASCADE"), nullable=True
+    )
+    filename: Mapped[str] = mapped_column(String(256), nullable=False)
+    content_type: Mapped[str] = mapped_column(String(128), default="application/octet-stream", nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    sha256: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    source: Mapped[str] = mapped_column(String(24), default="upload", nullable=False)
+    meta_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
 
 
 class AssistantMessage(Base):

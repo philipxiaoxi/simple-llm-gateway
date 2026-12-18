@@ -2,13 +2,16 @@ import { ApiError, getToken } from './api'
 
 export type AssistantStreamPage = {
   path: string
+  search?: string
   title?: string
   selection?: string
+  entity?: Record<string, string>
+  summary?: string
 }
 
 type StreamOptions = {
   signal?: AbortSignal
-  onEvent: (event: string, data: Record<string, unknown>) => void
+  onEvent: (event: string, data: Record<string, unknown>, seq?: number) => void
 }
 
 function parseErrorBody(body: unknown, fallback: string) {
@@ -27,7 +30,7 @@ function parseErrorBody(body: unknown, fallback: string) {
 
 async function readEventStream(
   response: Response,
-  onEvent: (event: string, data: Record<string, unknown>) => void,
+  onEvent: (event: string, data: Record<string, unknown>, seq?: number) => void,
 ) {
   if (!response.body) throw new ApiError(500, '浏览器没有收到流式响应')
   const reader = response.body.getReader()
@@ -35,9 +38,13 @@ async function readEventStream(
   let buffer = ''
   const flush = (block: string) => {
     let event = ''
+    let seq: number | undefined
     const dataLines: string[] = []
     for (const line of block.split(/\r?\n/)) {
-      if (line.startsWith('event:')) event = line.slice(6).trim()
+      if (line.startsWith('id:')) {
+        const parsedSeq = Number(line.slice(3).trim())
+        if (Number.isFinite(parsedSeq)) seq = parsedSeq
+      } else if (line.startsWith('event:')) event = line.slice(6).trim()
       else if (line.startsWith('data:')) dataLines.push(line.slice(5).replace(/^ /, ''))
     }
     if (!event || !dataLines.length) return
@@ -49,7 +56,7 @@ async function readEventStream(
     } catch {
       data = { raw }
     }
-    onEvent(event, data)
+    onEvent(event, data, seq)
   }
   try {
     while (true) {
@@ -66,36 +73,78 @@ async function readEventStream(
   }
 }
 
-function assistantHeaders() {
+function assistantHeaders(json = true) {
   const headers = new Headers()
-  headers.set('Content-Type', 'application/json')
+  if (json) headers.set('Content-Type', 'application/json')
   headers.set('X-GW-Client', 'web')
   const token = getToken()
   if (token) headers.set('Authorization', `Bearer ${token}`)
   return headers
 }
 
+async function ensureOk(response: Response) {
+  if (response.ok) return
+  let body: unknown = null
+  try {
+    body = await response.json()
+  } catch {
+    /* ignore */
+  }
+  throw new ApiError(response.status, parseErrorBody(body, `请求失败 (${response.status})`))
+}
+
 export async function streamAssistantMessage(
   conversationId: string,
-  payload: { content: string; page?: AssistantStreamPage },
+  payload: {
+    content: string
+    page?: AssistantStreamPage
+    attachment_ids?: string[]
+    skills?: string[]
+  },
   { signal, onEvent }: StreamOptions,
 ) {
   const response = await fetch(`/api/admin/assistant/conversations/${conversationId}/messages`, {
     method: 'POST',
-    headers: assistantHeaders(),
+    headers: assistantHeaders(true),
     body: JSON.stringify(payload),
     signal,
     cache: 'no-store',
   })
-  if (!response.ok) {
-    let body: unknown = null
-    try {
-      body = await response.json()
-    } catch {
-      /* ignore */
-    }
-    throw new ApiError(response.status, parseErrorBody(body, `请求失败 (${response.status})`))
-  }
+  await ensureOk(response)
+  await readEventStream(response, onEvent)
+}
+
+export async function streamConversationRun(
+  conversationId: string,
+  afterSeq: number,
+  { signal, onEvent }: StreamOptions,
+) {
+  const response = await fetch(
+    `/api/admin/assistant/conversations/${conversationId}/stream?after_seq=${Math.max(0, afterSeq)}`,
+    {
+      method: 'GET',
+      headers: assistantHeaders(false),
+      signal,
+      cache: 'no-store',
+    },
+  )
+  await ensureOk(response)
+  await readEventStream(response, onEvent)
+}
+
+export async function streamRegenerateMessage(
+  conversationId: string,
+  payload: { message_id: number; content?: string; page?: AssistantStreamPage },
+  { signal, onEvent }: StreamOptions,
+) {
+  const response = await fetch(`/api/admin/assistant/conversations/${conversationId}/regenerate`, {
+    method: 'POST',
+    headers: assistantHeaders(true),
+    body: JSON.stringify(payload),
+    signal,
+    cache: 'no-store',
+  })
+  await ensureOk(response)
   await readEventStream(response, onEvent)
 }
 
@@ -106,21 +155,50 @@ export async function streamApprovalDecision(
 ) {
   const response = await fetch(`/api/admin/assistant/approvals/${approvalId}/decision`, {
     method: 'POST',
-    headers: assistantHeaders(),
+    headers: assistantHeaders(true),
     body: JSON.stringify(payload),
     signal,
     cache: 'no-store',
   })
-  if (!response.ok) {
-    let body: unknown = null
-    try {
-      body = await response.json()
-    } catch {
-      /* ignore */
-    }
-    throw new ApiError(response.status, parseErrorBody(body, `请求失败 (${response.status})`))
-  }
+  await ensureOk(response)
   await readEventStream(response, onEvent)
+}
+
+export async function streamBatchApprovalDecision(
+  payload: {
+    conversation_id: string
+    decisions: { approval_id: string; decision: 'approve' | 'reject' }[]
+    page?: AssistantStreamPage
+  },
+  { signal, onEvent }: StreamOptions,
+) {
+  const response = await fetch('/api/admin/assistant/approvals/batch-decision', {
+    method: 'POST',
+    headers: assistantHeaders(true),
+    body: JSON.stringify(payload),
+    signal,
+    cache: 'no-store',
+  })
+  await ensureOk(response)
+  await readEventStream(response, onEvent)
+}
+
+export function extractPageEntity(pathname: string): Record<string, string> {
+  const matchers: [RegExp, string][] = [
+    [/^\/logs\/([^/]+)$/, 'log_id'],
+    [/^\/mcp-plaza\/douyin\/([^/]+)$/, 'douyin_job_id'],
+    [/^\/mcp-plaza\/sites\/([^/]+)$/, 'site_id'],
+    [/^\/mcp-plaza\/diagrams\/([^/]+)$/, 'diagram_site_id'],
+    [/^\/skills\/bundles\/([^/]+)$/, 'bundle_id'],
+    [/^\/skills\/([^/]+)$/, 'skill_id'],
+    [/^\/agents\/([^/]+)$/, 'agent_id'],
+    [/^\/voice\/([^/]+)$/, 'voice_room_id'],
+  ]
+  for (const [pattern, key] of matchers) {
+    const match = pattern.exec(pathname)
+    if (match?.[1]) return { [key]: decodeURIComponent(match[1]) }
+  }
+  return {}
 }
 
 const TOOL_LABELS: Record<string, string> = {
@@ -130,7 +208,16 @@ const TOOL_LABELS: Record<string, string> = {
   mcp_search: '搜索 MCP 能力',
   mcp_describe: '读取 MCP 参数',
   mcp_call: '调用 MCP 能力',
+  task_wait: '等待异步任务',
+  read_output: '读取完整输出',
+  skill_search: '搜索 Skills',
+  skill_read: '读取 Skill 文档',
   ui_navigate: '打开页面',
+  deepseek_search: '联网搜索',
+  deepseek_fetch: '抓取网页正文',
+  deepseek_ocr: '文档图片 OCR',
+  deepseek_asr: '语音转文字',
+  deepseek_tts: '文字转语音',
   douyin_parse: '解析抖音视频',
   douyin_job: '查询抖音任务',
   douyin_result: '读取抖音结果',
@@ -169,13 +256,23 @@ const TOOL_LABELS: Record<string, string> = {
 }
 
 export function toolLabel(name: string, fallback?: string) {
-  return TOOL_LABELS[name] || fallback || name
+  if (TOOL_LABELS[name]) return TOOL_LABELS[name]
+  if (name.startsWith('ext_')) {
+    const rest = name.slice(4)
+    const idx = rest.indexOf('_')
+    if (idx > 0 && idx < rest.length - 1) {
+      return `外部 SDK · ${rest.slice(idx + 1)}`
+    }
+    return `外部 SDK · ${rest}`
+  }
+  return fallback || name
 }
 
 export function toolLink(name: string, result: unknown): string | null {
   if (!result || typeof result !== 'object') return null
   const data = result as Record<string, unknown>
   const id = String(data.id ?? data.job_id ?? data.site_id ?? data.siteId ?? '')
+  if (name.startsWith('ext_')) return '/mcp-plaza/external'
   if (name.startsWith('douyin') && id) return `/mcp-plaza/douyin/${id}`
   if (name.startsWith('generation')) {
     const kind = String(data.kind ?? '')
@@ -202,6 +299,7 @@ export function toolStatusLabel(status: string) {
     resolving: '解析中',
     downloading: '下载中',
     succeeded: '已完成',
+    completed: '已完成',
     partial: '部分完成',
     failed: '失败',
     violation: '违规拦截',

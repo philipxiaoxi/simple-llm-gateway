@@ -13,6 +13,23 @@ _CATALOG_APP_ID: int | None = None
 _CATALOG: list[ApiOperation] | None = None
 
 READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+READ_ONLY_POST_PATHS = frozenset(
+    {
+        "/api/admin/mcp/knowledge/bases/{kb_id}/search",
+        "/api/admin/info/sources/preview",
+        "/api/admin/offline/vscode/query",
+        "/api/admin/accounts/{account_id}/probe",
+        "/api/admin/accounts/{account_id}/quota",
+    }
+)
+HIGH_RISK_PREFIXES = (
+    "/api/admin/roles",
+    "/api/admin/users",
+    "/api/admin/keys",
+    "/api/admin/accounts",
+    "/api/admin/mcp/keys",
+    "/api/admin/security",
+)
 METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
 
 BLOCKED_PREFIXES = (
@@ -233,6 +250,8 @@ class ApiOperation:
     permission: str | None
     read_only: bool
     supported: bool
+    high_risk: bool = False
+    multipart_field: str | None = None
     parameters: list[dict[str, Any]] = field(default_factory=list)
     body_schema: dict[str, Any] | None = None
     body_required: bool = False
@@ -360,17 +379,45 @@ def _keywords_for(path: str, category_label: str) -> str:
     return " ".join(words)
 
 
-def _body_from_openapi(operation: dict[str, Any]) -> tuple[dict[str, Any] | None, bool, bool]:
+def _is_read_only(method: str, path: str) -> bool:
+    if method in READ_METHODS:
+        return True
+    return method == "POST" and path in READ_ONLY_POST_PATHS
+
+
+def _is_high_risk(method: str, path: str, read_only: bool) -> bool:
+    if read_only:
+        return False
+    if method == "DELETE":
+        return True
+    if any(path == prefix or path.startswith(prefix + "/") for prefix in HIGH_RISK_PREFIXES):
+        return True
+    return path.endswith(("/rollback", "/reset-password", "/revoke"))
+
+
+MULTIPART_ATTACHMENT_ROUTES: dict[tuple[str, str], str] = {
+    ("POST", "/api/admin/mcp/docparse/jobs"): "file",
+    ("POST", "/api/admin/generation/uploads"): "file",
+    ("POST", "/api/admin/mcp/knowledge/jobs/upload"): "file",
+    ("POST", "/api/admin/mcp/sites"): "file",
+}
+
+
+def _body_from_openapi(operation: dict[str, Any], method: str = "", path: str = "") -> tuple[dict[str, Any] | None, bool, bool, str | None]:
     request_body = operation.get("requestBody")
     if not isinstance(request_body, dict):
-        return None, False, True
+        return None, False, True, None
     content = request_body.get("content")
     if not isinstance(content, dict) or not content:
-        return None, bool(request_body.get("required")), True
+        return None, bool(request_body.get("required")), True, None
     if "application/json" in content:
         schema = content["application/json"].get("schema") or {}
-        return schema, bool(request_body.get("required")), True
-    return None, bool(request_body.get("required")), False
+        return schema, bool(request_body.get("required")), True, None
+    multipart_field = MULTIPART_ATTACHMENT_ROUTES.get((method, path))
+    if multipart_field and "multipart/form-data" in content:
+        schema = content["multipart/form-data"].get("schema") or {}
+        return schema, bool(request_body.get("required")), True, multipart_field
+    return None, bool(request_body.get("required")), False, None
 
 
 def _is_blocked(method: str, path: str) -> bool:
@@ -413,11 +460,12 @@ def build_catalog(app) -> list[ApiOperation]:
                 if raw.get("in") == "header":
                     continue
                 parameters.append(_parameter_payload(raw, components))
-            body_schema, body_required, supported_body = _body_from_openapi(operation)
+            body_schema, body_required, supported_body, multipart_field = _body_from_openapi(operation, upper, path)
             resolved_body = _simplify_schema(_resolve_ref(body_schema, components)) if body_schema else None
             summary = str(operation.get("summary") or "").strip()
             description = _description_for(upper, path, summary, category_label)
             permission = resolve_permission(upper, path)
+            is_read_only = _is_read_only(upper, path)
             operations.append(
                 ApiOperation(
                     id=f"{upper} {path}",
@@ -428,8 +476,10 @@ def build_catalog(app) -> list[ApiOperation]:
                     category=category_label,
                     category_id=category_id,
                     permission=permission,
-                    read_only=upper in READ_METHODS,
+                    read_only=is_read_only,
                     supported=supported_body,
+                    high_risk=_is_high_risk(upper, path, is_read_only),
+                    multipart_field=multipart_field,
                     parameters=parameters,
                     body_schema=resolved_body,
                     body_required=body_required,
@@ -517,12 +567,18 @@ def describe_operation(operation: ApiOperation) -> dict[str, Any]:
         "permission": operation.permission,
         "read_only": operation.read_only,
         "requires_approval": not operation.read_only,
+        "high_risk": operation.high_risk,
         "supported": operation.supported,
+        "multipart_field": operation.multipart_field,
         "parameters": operation.parameters,
         "body_schema": operation.body_schema,
         "body_required": operation.body_required,
         "body_example": body_example,
-        "note": "" if operation.supported else "该接口需要文件或表单上传，请在对应页面操作；助手可以帮你打开页面。",
+        "note": (
+            f"该接口支持通过 attachment_id 上传文件（字段名 {operation.multipart_field}），请传入当前会话的附件 id。"
+            if operation.multipart_field
+            else ("" if operation.supported else "该接口需要文件或表单上传，请在对应页面操作；助手可以帮你打开页面。")
+        ),
     }
 
 
@@ -577,7 +633,9 @@ def catalog_payload(operation: ApiOperation) -> dict[str, Any]:
         "permission": operation.permission,
         "read_only": operation.read_only,
         "requires_approval": not operation.read_only,
+        "high_risk": operation.high_risk,
         "supported": operation.supported,
+        "multipart_field": operation.multipart_field,
         "required_params": required,
         "has_body": bool(operation.body_schema),
         "body_required": operation.body_required,

@@ -1,9 +1,9 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Loader2, RefreshCw } from 'lucide-react'
+import { Loader2, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 
-import { api, type AssistantSettings } from '../../lib/api'
+import { api, type AssistantModelPreset, type AssistantSettings } from '../../lib/api'
 import { notifyBad, notifyOk } from '../../lib/toast'
 import { Button, Dialog, Field, Input, Select, Switch } from '../ui'
 
@@ -16,6 +16,10 @@ type FormState = {
   maxTokens: number
   maxToolRounds: number
   historyLimit: number
+  allowExternalMcp: boolean
+  allowDeepseekWeb: boolean
+  allowDeepseekMedia: boolean
+  modelPresets: AssistantModelPreset[]
 }
 
 function formFrom(settings: AssistantSettings): FormState {
@@ -28,6 +32,10 @@ function formFrom(settings: AssistantSettings): FormState {
     maxTokens: settings.max_tokens,
     maxToolRounds: settings.max_tool_rounds,
     historyLimit: settings.history_message_limit,
+    allowExternalMcp: settings.allow_external_mcp ?? true,
+    allowDeepseekWeb: settings.allow_deepseek_web ?? false,
+    allowDeepseekMedia: settings.allow_deepseek_media ?? false,
+    modelPresets: settings.model_presets ?? [],
   }
 }
 
@@ -66,6 +74,32 @@ export function AssistantSettingsDialog({
     setForm((current) => ({ ...current, [key]: value }))
   }
 
+  const addPreset = () => {
+    const firstAcc = accounts.find((item) => item.status === 'active' && item.models.length > 0) ?? accounts[0]
+    if (!firstAcc) return
+    const next: AssistantModelPreset = {
+      id: `preset_${Date.now().toString(36)}`,
+      label: `预设 ${form.modelPresets.length + 1}`,
+      account_id: firstAcc.id,
+      model: firstAcc.models[0] ?? '',
+    }
+    update('modelPresets', [...form.modelPresets, next].slice(0, 8))
+  }
+
+  const updatePreset = (index: number, patch: Partial<AssistantModelPreset>) => {
+    update(
+      'modelPresets',
+      form.modelPresets.map((item, idx) => (idx === index ? { ...item, ...patch } : item)),
+    )
+  }
+
+  const removePreset = (index: number) => {
+    update(
+      'modelPresets',
+      form.modelPresets.filter((_item, idx) => idx !== index),
+    )
+  }
+
   async function save() {
     setPending(true)
     try {
@@ -78,6 +112,10 @@ export function AssistantSettingsDialog({
         max_tokens: form.maxTokens,
         max_tool_rounds: form.maxToolRounds,
         history_message_limit: form.historyLimit,
+        allow_external_mcp: form.allowExternalMcp,
+        allow_deepseek_web: form.allowDeepseekWeb,
+        allow_deepseek_media: form.allowDeepseekMedia,
+        model_presets: form.modelPresets,
       })
       queryClient.setQueryData(['assistant', 'settings'], saved)
       onSaved(saved)
@@ -122,7 +160,7 @@ export function AssistantSettingsDialog({
         </div>
 
         <div className="grid gap-3 md:grid-cols-2">
-          <Field label="上游账号">
+          <Field label="上游账号（含代理网关）">
             <Select
               value={form.accountId}
               onChange={(event) => {
@@ -139,12 +177,13 @@ export function AssistantSettingsDialog({
               {accounts.map((account) => (
                 <option key={account.id} value={account.id}>
                   {account.name}
+                  {account.source === 'agent' ? '（代理）' : ''}
                   {account.status !== 'active' ? '（已停用）' : ''}
                 </option>
               ))}
             </Select>
           </Field>
-          <Field label="对话模型">
+          <Field label="默认对话模型">
             <Select
               value={form.model}
               onChange={(event) => update('model', event.target.value)}
@@ -158,6 +197,95 @@ export function AssistantSettingsDialog({
               ))}
             </Select>
           </Field>
+        </div>
+
+        <div className="space-y-2 rounded-xl border border-line bg-panel-2/40 p-3">
+          <div className="text-xs font-semibold text-paper">扩展能力授权</div>
+          <div className="flex items-center justify-between gap-3 py-1">
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-paper">外部 SDK 服务</div>
+              <div className="text-[11px] text-mist">允许助手发现并调用已在线的外部 SDK 服务（仍受角色权限与单服务开关控制）。</div>
+            </div>
+            <Switch checked={form.allowExternalMcp} onCheckedChange={(value) => update('allowExternalMcp', value)} />
+          </div>
+          <div className="flex items-center justify-between gap-3 border-t border-line/60 py-1 pt-2">
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-paper">DeepSeek 联网搜索与网页抓取</div>
+              <div className="text-[11px] text-mist">启用后助手可主动联网搜索与读取公网网页正文（按 DeepSeek 官方计费）。</div>
+            </div>
+            <Switch checked={form.allowDeepseekWeb} onCheckedChange={(value) => update('allowDeepseekWeb', value)} />
+          </div>
+          <div className="flex items-center justify-between gap-3 border-t border-line/60 py-1 pt-2">
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-paper">DeepSeek 媒体工具（OCR / ASR / TTS）</div>
+              <div className="text-[11px] text-mist">启用后助手可对聊天附件做文档 OCR、语音转文字与文字转语音。</div>
+            </div>
+            <Switch checked={form.allowDeepseekMedia} onCheckedChange={(value) => update('allowDeepseekMedia', value)} />
+          </div>
+        </div>
+
+        <div className="space-y-2 rounded-xl border border-line bg-panel-2/40 p-3">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <div className="text-xs font-semibold text-paper">快捷模型预设（聊天顶栏切换）</div>
+              <div className="text-[11px] text-mist">配置多个场景模型（如深度推理、多模态视觉），用户可在会话中一键切换。</div>
+            </div>
+            <Button type="button" variant="line" size="sm" disabled={!accounts.length || form.modelPresets.length >= 8} onClick={addPreset}>
+              <Plus size={13} /> 添加预设
+            </Button>
+          </div>
+          {form.modelPresets.length ? (
+            <div className="grid gap-2 pt-1">
+              {form.modelPresets.map((preset, index) => {
+                const presetAccount = accounts.find((item) => item.id === preset.account_id)
+                return (
+                  <div key={preset.id} className="grid grid-cols-1 gap-2 rounded-lg border border-line/70 bg-panel p-2 sm:grid-cols-[110px_1fr_1fr_32px]">
+                    <Input
+                      value={preset.label}
+                      maxLength={40}
+                      placeholder="名称"
+                      onChange={(event) => updatePreset(index, { label: event.target.value })}
+                    />
+                    <Select
+                      value={String(preset.account_id)}
+                      onChange={(event) => {
+                        const accId = Number(event.target.value)
+                        const acc = accounts.find((item) => item.id === accId)
+                        updatePreset(index, { account_id: accId, model: acc?.models[0] ?? '' })
+                      }}
+                    >
+                      {accounts.map((acc) => (
+                        <option key={acc.id} value={acc.id}>
+                          {acc.name}
+                        </option>
+                      ))}
+                    </Select>
+                    <Select
+                      value={preset.model}
+                      onChange={(event) => updatePreset(index, { model: event.target.value })}
+                    >
+                      {preset.model && !(presetAccount?.models ?? []).includes(preset.model) ? (
+                        <option value={preset.model}>{preset.model}</option>
+                      ) : null}
+                      {(presetAccount?.models ?? []).map((model) => (
+                        <option key={model} value={model}>
+                          {model}
+                        </option>
+                      ))}
+                    </Select>
+                    <button
+                      type="button"
+                      aria-label="删除预设"
+                      onClick={() => removePreset(index)}
+                      className="flex h-9 w-8 items-center justify-center rounded-md text-mist hover:bg-danger/10 hover:text-danger"
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
+                )
+              })}
+            </div>
+          ) : null}
         </div>
 
         {modelsQuery.isSuccess && !accounts.length ? (
@@ -224,7 +352,7 @@ export function AssistantSettingsDialog({
         </div>
 
         <div className="text-[11px] leading-5 text-mist-soft">
-          模型与密钥来自现有上游账号，密钥仍由服务端加密保存。助手只按当前管理员的权限调用接口；POST、PUT、PATCH、DELETE 会先暂停并等待你审批。默认值按长上下文推荐配置，最大输出填 0 表示不设置上限。
+          模型与密钥来自现有上游账号或代理网关。助手只按当前管理员的权限调用接口；写操作及带副作用的外部工具会先暂停并等待审批。
         </div>
       </div>
     </Dialog>

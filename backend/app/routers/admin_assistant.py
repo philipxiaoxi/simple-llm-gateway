@@ -4,20 +4,33 @@ import asyncio
 import json
 import time
 from contextlib import suppress
+from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
+from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.assistant.agent import _prepare_turn, run_turn
 from app.assistant.api_catalog import get_operation, page_directory
 from app.assistant.api_client import execute_api
+from app.assistant.attachments import (
+    attachment_payload,
+    cleanup_expired_attachments,
+    delete_owned_attachment,
+    get_owned_attachment,
+    resolve_attachment_local_path,
+    save_uploaded_attachment,
+)
+from app.assistant.context import compact_conversation_history
 from app.assistant.links import public_origin_from_request, rewrite_public_links
 from app.assistant.mcp_bridge import invoke_for_admin
+from app.assistant.run_manager import run_manager
+from app.assistant.skills_bridge import parse_enabled_skills
 from app.assistant.store import (
     append_message,
     approval_payload,
     claim_approval,
+    conversation_payload,
     create_conversation,
     delete_conversation,
     get_approval,
@@ -26,17 +39,28 @@ from app.assistant.store import (
     mark_approval,
     model_options,
     pending_approval,
+    pending_approvals,
+    public_model_presets,
     rename_conversation,
     settings_payload,
+    truncate_messages_from,
+    update_conversation_model,
+    update_conversation_skills,
     update_settings,
 )
 from app.assistant.suggestions import DEFAULT_SUGGESTIONS, build_suggestions
-from app.assistant.tools import build_tool_defs, llm_result
+from app.assistant.tools import (
+    build_tool_defs,
+    invalidate_keys_for_mcp,
+    invalidate_keys_for_path,
+    llm_result,
+    load_multipart_attachment,
+)
 from app.capabilities.base import CapabilityError
 from app.db import get_db, get_session_factory
 from app.deps import get_current_admin
-from app.models import Admin, AssistantApproval
-from app.services.permission_guard import permissions_for_admin
+from app.models import Admin, AssistantApproval, AssistantMessage, UpstreamAccount
+from app.services.permission_guard import has_permission, permissions_for_admin
 
 router = APIRouter(
     prefix="/api/admin/assistant",
@@ -58,8 +82,9 @@ def _error(message: str, status_code: int = 400) -> HTTPException:
     )
 
 
-def _sse(event: str, data: dict) -> bytes:
-    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False, default=str)}\n\n".encode()
+def _sse(event: str, data: dict, seq: int | None = None) -> bytes:
+    prefix = f"id: {seq}\n" if seq is not None else ""
+    return f"{prefix}event: {event}\ndata: {json.dumps(data, ensure_ascii=False, default=str)}\n\n".encode()
 
 
 def _request_token(request: Request) -> str:
@@ -77,6 +102,31 @@ async def _next_event(iterator):
         return await iterator.__anext__()
     except StopAsyncIteration:
         return None
+
+
+async def _with_heartbeat_seq(events, interval: float = 10.0):
+    iterator = events.__aiter__()
+    pending = asyncio.ensure_future(_next_event(iterator))
+    try:
+        while True:
+            done, _ = await asyncio.wait({pending}, timeout=interval)
+            if not done:
+                yield b": ping\n\n"
+                continue
+            item = pending.result()
+            if item is None:
+                break
+            seq, event_name, payload = item
+            yield _sse(event_name, payload, seq=seq)
+            pending = asyncio.ensure_future(_next_event(iterator))
+    finally:
+        pending.cancel()
+        with suppress(asyncio.CancelledError):
+            await pending
+        close = getattr(iterator, "aclose", None)
+        if close is not None:
+            with suppress(Exception):
+                await close()
 
 
 async def _with_heartbeat(events, interval: float = 10.0):
@@ -103,6 +153,11 @@ async def _with_heartbeat(events, interval: float = 10.0):
                 await close()
 
 
+async def _upload_chunks(upload: UploadFile):
+    while chunk := await upload.read(64 * 1024):
+        yield chunk
+
+
 @router.get("/settings")
 def get_assistant_settings(db: Session = Depends(get_db)):
     return settings_payload(db)
@@ -124,13 +179,18 @@ def get_assistant_models(db: Session = Depends(get_db)):
     return {"items": model_options(db)}
 
 
+@router.get("/presets")
+def get_assistant_presets(db: Session = Depends(get_db)):
+    return {"items": public_model_presets(db)}
+
+
 @router.get("/suggestions")
 async def get_assistant_suggestions(admin: Admin = Depends(get_current_admin)):
     """按最近会话生成快捷建议；无历史或生成失败时返回默认建议。"""
 
     session = get_session_factory()()
     try:
-        runtime, _permissions, _error = await _prepare_turn(int(admin.id))
+        runtime, _permissions, _error_msg = await _prepare_turn(int(admin.id))
         try:
             items, source = await asyncio.wait_for(
                 build_suggestions(session, int(admin.id), runtime), timeout=30
@@ -160,13 +220,79 @@ def get_assistant_tools(
     }
 
 
+@router.post("/attachments", status_code=201)
+async def upload_attachment(
+    file: UploadFile = File(...),
+    conversation_id: str | None = Form(default=None),
+    admin: Admin = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    conv_id = (conversation_id or "").strip() or None
+    if conv_id is not None:
+        _owned_conversation(db, admin, conv_id)
+    cleanup_expired_attachments(db, limit=32)
+    try:
+        row = await save_uploaded_attachment(
+            db,
+            admin_id=int(admin.id),
+            conversation_id=conv_id,
+            filename=file.filename,
+            content_type=file.content_type,
+            chunks_iter=_upload_chunks(file),
+        )
+        db.commit()
+        return attachment_payload(row)
+    except ValueError as error:
+        db.rollback()
+        raise _error(str(error), status_code=422) from error
+    finally:
+        await file.close()
+
+
+@router.get("/attachments/{attachment_id}")
+def download_attachment(
+    attachment_id: str,
+    admin: Admin = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    row = get_owned_attachment(db, int(admin.id), attachment_id)
+    if row is None:
+        raise HTTPException(404, detail={"error": {"type": "not_found", "message": "附件不存在或已过期"}})
+    path = resolve_attachment_local_path(db, row)
+    if path is None or not path.is_file():
+        raise HTTPException(404, detail={"error": {"type": "not_found", "message": "附件文件不可用"}})
+    return FileResponse(
+        path,
+        media_type=row.content_type or "application/octet-stream",
+        filename=row.filename,
+        headers={"Cache-Control": "private, max-age=300"},
+    )
+
+
+@router.delete("/attachments/{attachment_id}", status_code=204)
+def remove_attachment(
+    attachment_id: str,
+    admin: Admin = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    deleted = delete_owned_attachment(db, int(admin.id), attachment_id)
+    if not deleted:
+        raise HTTPException(404, detail={"error": {"type": "not_found", "message": "附件不存在"}})
+    db.commit()
+    return Response(status_code=204)
+
+
 @router.get("/conversations")
 def get_conversations(
     limit: int = 50,
     admin: Admin = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ):
-    return {"items": list_conversations(db, admin.id, limit=limit)}
+    running_ids = run_manager.running_conversation_ids(int(admin.id))
+    items = list_conversations(db, admin.id, limit=limit)
+    for item in items:
+        item["running"] = item["id"] in running_ids
+    return {"items": items}
 
 
 @router.post("/conversations", status_code=201)
@@ -199,10 +325,9 @@ def get_conversation_detail(
     admin: Admin = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ):
-    from app.assistant.store import conversation_payload
-
     row = _owned_conversation(db, admin, conversation_id)
-    return conversation_payload(db, row)
+    active_run = run_manager.active_info(conversation_id, int(admin.id))
+    return conversation_payload(db, row, active_run=active_run)
 
 
 @router.patch("/conversations/{conversation_id}")
@@ -212,9 +337,47 @@ def patch_conversation(
     admin: Admin = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ):
+    body = payload or {}
     row = _owned_conversation(db, admin, conversation_id)
     try:
-        rename_conversation(db, row, str((payload or {}).get("title") or ""))
+        if "title" in body and body.get("title") is not None:
+            rename_conversation(db, row, str(body.get("title") or ""))
+        if "preset_id" in body:
+            preset_id = str(body.get("preset_id") or "").strip()
+            if not preset_id or preset_id == "default":
+                update_conversation_model(db, row, account_id=None, model="")
+            else:
+                presets = public_model_presets(db)
+                chosen = next((item for item in presets if item["id"] == preset_id), None)
+                if chosen is None:
+                    raise ValueError("所选模型预设不存在或已停用")
+                update_conversation_model(
+                    db, row, account_id=int(chosen["account_id"]), model=str(chosen["model"])
+                )
+        elif "override_account_id" in body or "override_model" in body:
+            raw_acc = body.get("override_account_id")
+            model_name = str(body.get("override_model") or "").strip()
+            if not raw_acc or not model_name:
+                update_conversation_model(db, row, account_id=None, model="")
+            else:
+                acc_id = int(raw_acc)
+                account = db.get(UpstreamAccount, acc_id)
+                if account is None or account.status != "active":
+                    raise ValueError("所选模型账号不可用")
+                update_conversation_model(db, row, account_id=acc_id, model=model_name)
+        if "enabled_skills" in body:
+            raw_skills = body.get("enabled_skills")
+            if not isinstance(raw_skills, list):
+                raise ValueError("enabled_skills 必须是数组")
+            slugs = [str(s).strip() for s in raw_skills if isinstance(s, str) and str(s).strip()]
+            if slugs:
+                perms = permissions_for_admin(db, admin)
+                if not has_permission(perms, "skills:view"):
+                    raise HTTPException(
+                        403,
+                        detail={"error": {"type": "permission_error", "message": "当前账号没有 skills:view 权限"}},
+                    )
+            update_conversation_skills(db, row, slugs)
         db.commit()
     except ValueError as error:
         db.rollback()
@@ -222,19 +385,141 @@ def patch_conversation(
     return {
         "id": row.id,
         "title": row.title,
+        "override_account_id": getattr(row, "override_account_id", None),
+        "override_model": getattr(row, "override_model", "") or "",
+        "enabled_skills": parse_enabled_skills(getattr(row, "enabled_skills_json", "[]")),
         "updated_at": row.updated_at.isoformat() if row.updated_at else None,
     }
 
 
+@router.post("/conversations/{conversation_id}/compact")
+async def compact_conversation(
+    conversation_id: str,
+    admin: Admin = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    """手动压缩当前会话的早期上下文为结构化摘要，释放模型上下文窗口。"""
+    row = _owned_conversation(db, admin, conversation_id)
+    if run_manager.is_running(conversation_id, int(admin.id)):
+        raise HTTPException(
+            status_code=409,
+            detail={"error": {"type": "run_in_progress", "message": "该会话正在执行中，请稍后再压缩"}},
+        )
+    override_account_id = getattr(row, "override_account_id", None)
+    override_model = getattr(row, "override_model", "") or ""
+    runtime, _permissions, _err = await _prepare_turn(
+        int(admin.id),
+        override_account_id=override_account_id,
+        override_model=override_model,
+    )
+    result = await compact_conversation_history(
+        db,
+        conversation=row,
+        runtime=runtime,
+        force=True,
+    )
+    db.commit()
+    detail = conversation_payload(db, row, active_run=None)
+    return {
+        "compacted": bool(result.get("compacted")),
+        "reason": result.get("reason") or "",
+        "compacted_messages": int(result.get("compacted_messages") or 0),
+        "context": detail["context"],
+    }
+
+
 @router.delete("/conversations/{conversation_id}", status_code=204)
-def remove_conversation(
+async def remove_conversation(
     conversation_id: str,
     admin: Admin = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ):
     row = _owned_conversation(db, admin, conversation_id)
+    await run_manager.cancel_run(conversation_id, int(admin.id))
     delete_conversation(db, row)
     db.commit()
+
+
+@router.get("/conversations/{conversation_id}/stream")
+async def stream_active_run(
+    conversation_id: str,
+    after_seq: int = Query(default=0, ge=0),
+    admin: Admin = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    """刷新/重连后订阅当前会话正在执行的后台任务，回放缓冲事件并续接实时流。"""
+    _owned_conversation(db, admin, conversation_id)
+    run = run_manager.get_run(conversation_id, int(admin.id))
+    if run is None:
+        async def idle_stream():
+            yield _sse("idle", {"conversation_id": conversation_id, "running": False})
+
+        return StreamingResponse(idle_stream(), media_type="text/event-stream", headers=SSE_HEADERS)
+
+    async def stream():
+        async for chunk in _with_heartbeat_seq(run_manager.subscribe(run, after_seq=after_seq)):
+            yield chunk
+
+    return StreamingResponse(stream(), media_type="text/event-stream", headers=SSE_HEADERS)
+
+
+@router.post("/conversations/{conversation_id}/cancel")
+async def cancel_active_run(
+    conversation_id: str,
+    admin: Admin = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    _owned_conversation(db, admin, conversation_id)
+    cancelled = await run_manager.cancel_run(conversation_id, int(admin.id))
+    return {"conversation_id": conversation_id, "cancelled": cancelled}
+
+
+def _start_background_turn(
+    *,
+    admin_id: int,
+    admin_name: str,
+    conversation_id: str,
+    user_text: str | None,
+    page_context: dict[str, Any] | None,
+    token: str,
+    app,
+    continuation: bool,
+    public_origin: str,
+    attachment_ids: list[str] | None = None,
+    skills: list[str] | None = None,
+    prelude: list[tuple[str, dict[str, Any]]] | None = None,
+):
+    def _factory(cancel_event: asyncio.Event):
+        async def _is_cancelled() -> bool:
+            return cancel_event.is_set()
+
+        return run_turn(
+            admin_id=admin_id,
+            admin_name=admin_name,
+            conversation_id=conversation_id,
+            user_text=user_text,
+            page=page_context,
+            is_disconnected=_is_cancelled,
+            token=token,
+            app=app,
+            continuation=continuation,
+            public_origin=public_origin,
+            attachment_ids=attachment_ids,
+            skills=skills,
+        )
+
+    try:
+        return run_manager.start_run(
+            conversation_id=conversation_id,
+            admin_id=admin_id,
+            factory=_factory,
+            prelude=prelude,
+        )
+    except RuntimeError as error:
+        raise HTTPException(
+            status_code=409,
+            detail={"error": {"type": "run_in_progress", "message": str(error)}},
+        ) from error
 
 
 @router.post("/conversations/{conversation_id}/messages")
@@ -247,7 +532,19 @@ async def post_message(
 ):
     body = payload or {}
     content = str(body.get("content") or "").strip()
-    if not content:
+    raw_attachments = body.get("attachment_ids")
+    attachment_ids = (
+        [str(item).strip() for item in raw_attachments if str(item).strip()][:8]
+        if isinstance(raw_attachments, list)
+        else []
+    )
+    raw_skills = body.get("skills")
+    skills = (
+        [str(item).strip() for item in raw_skills if str(item).strip()][:5]
+        if isinstance(raw_skills, list)
+        else []
+    )
+    if not content and not attachment_ids:
         raise _error("消息不能为空")
     if len(content) > 8000:
         raise _error("消息不能超过 8000 个字符")
@@ -270,24 +567,295 @@ async def post_message(
     token = _request_token(request)
     public_origin = public_origin_from_request(request)
 
+    run = _start_background_turn(
+        admin_id=admin_id,
+        admin_name=admin_name,
+        conversation_id=conversation_id,
+        user_text=content,
+        page_context=page_context,
+        token=token,
+        app=request.app,
+        continuation=False,
+        public_origin=public_origin,
+        attachment_ids=attachment_ids,
+        skills=skills,
+    )
+
     async def stream():
-        async for chunk in _with_heartbeat(
-            run_turn(
-                admin_id=admin_id,
-                admin_name=admin_name,
-                conversation_id=conversation_id,
-                user_text=content,
-                page=page_context,
-                is_disconnected=request.is_disconnected,
-                token=token,
-                app=request.app,
-                continuation=False,
-                public_origin=public_origin,
-            )
-        ):
+        async for chunk in _with_heartbeat_seq(run_manager.subscribe(run, after_seq=0)):
             yield chunk
 
     return StreamingResponse(stream(), media_type="text/event-stream", headers=SSE_HEADERS)
+
+
+@router.post("/conversations/{conversation_id}/regenerate")
+async def regenerate_message(
+    conversation_id: str,
+    request: Request,
+    payload: dict | None = None,
+    admin: Admin = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    """重新生成指定助手回复，或编辑指定用户消息后重发。"""
+    body = payload or {}
+    _owned_conversation(db, admin, conversation_id)
+    if run_manager.is_running(conversation_id, int(admin.id)):
+        raise HTTPException(
+            status_code=409,
+            detail={"error": {"type": "run_in_progress", "message": "该会话正在执行中，请先停止"}},
+        )
+    settings = settings_payload(db)
+    if not settings.get("configured"):
+        raise HTTPException(
+            status_code=409,
+            detail={"error": {"type": "not_configured", "message": "助手尚未配置可用的对话模型"}},
+        )
+    raw_mid = body.get("message_id")
+    try:
+        message_id = int(raw_mid)
+    except (TypeError, ValueError) as error:
+        raise _error("message_id 必须是整数") from error
+    target = db.get(AssistantMessage, message_id)
+    if target is None or target.conversation_id != conversation_id:
+        raise HTTPException(404, detail={"error": {"type": "not_found", "message": "消息不存在"}})
+
+    edited_content = body.get("content")
+    if target.role == "user":
+        new_text = str(edited_content if edited_content is not None else target.content).strip()
+        if not new_text:
+            raise _error("消息不能为空")
+        truncate_messages_from(db, conversation_id, message_id)
+        db.commit()
+        continuation = False
+        user_text: str | None = new_text
+    else:
+        truncate_messages_from(db, conversation_id, message_id)
+        db.commit()
+        continuation = True
+        user_text = None
+
+    page = body.get("page")
+    page_context = page if isinstance(page, dict) else None
+    run = _start_background_turn(
+        admin_id=int(admin.id),
+        admin_name=str(admin.username),
+        conversation_id=conversation_id,
+        user_text=user_text,
+        page_context=page_context,
+        token=_request_token(request),
+        app=request.app,
+        continuation=continuation,
+        public_origin=public_origin_from_request(request),
+    )
+
+    async def stream():
+        async for chunk in _with_heartbeat_seq(run_manager.subscribe(run, after_seq=0)):
+            yield chunk
+
+    return StreamingResponse(stream(), media_type="text/event-stream", headers=SSE_HEADERS)
+
+
+async def _execute_single_approval(
+    *,
+    approval_id: str,
+    decision: str,
+    admin: Admin,
+    token: str,
+    app,
+    public_origin: str,
+) -> tuple[str, dict[str, Any], list[str]]:
+    """执行单条审批（已通过 claim_approval），返回 (conversation_id, tool_result_payload, invalidate_keys)。"""
+    session = get_session_factory()()
+    started = time.perf_counter()
+    ok = False
+    result_payload: object = None
+    error_message = ""
+    latency_ms = 0
+    invalidate_keys: list[str] = []
+    conversation_id = ""
+    tool_call_id = ""
+    tool_name = "api_call"
+    api_id = ""
+    method = ""
+    path = ""
+    summary = ""
+    reason = ""
+    try:
+        approval_row = session.get(AssistantApproval, approval_id)
+        if approval_row is None:
+            raise RuntimeError("审批记录不存在")
+        conversation_id = approval_row.conversation_id
+        tool_call_id = approval_row.tool_call_id
+        api_id = approval_row.api_id
+        tool_name = "mcp_call" if api_id.startswith("MCP ") else "api_call"
+        method = approval_row.method
+        path = approval_row.path
+        summary = approval_row.summary
+        reason = approval_row.reason
+        path_params = json.loads(approval_row.path_params_json or "{}")
+        query = json.loads(approval_row.query_json or "{}")
+        request_body = json.loads(approval_row.body_json) if approval_row.body_json else None
+
+        if decision == "reject":
+            error_message = "用户拒绝执行"
+            tool_content = json.dumps(
+                {"error": error_message, "code": "user_rejected"}, ensure_ascii=False
+            )
+            mark_approval(session, approval_row, status="rejected", error=error_message)
+        else:
+            if tool_name == "mcp_call":
+                mcp_tool_name = api_id[4:].strip()
+                try:
+                    result_payload = await invoke_for_admin(
+                        session,
+                        admin=admin,
+                        tool_name=mcp_tool_name,
+                        payload=request_body if isinstance(request_body, dict) else {},
+                        conversation_id=conversation_id,
+                    )
+                    result_payload = rewrite_public_links(result_payload, public_origin)
+                    ok = True
+                    error_message = ""
+                    tool_content = llm_result(
+                        result_payload,
+                        admin_id=int(admin.id),
+                        conversation_id=conversation_id,
+                        tool_name=mcp_tool_name,
+                        untrusted=mcp_tool_name.startswith("ext_"),
+                    )
+                    cap_id = path.split("/")[3] if len(path.split("/")) > 3 else ""
+                    invalidate_keys = invalidate_keys_for_mcp(cap_id)
+                except CapabilityError as error:
+                    ok = False
+                    result_payload = None
+                    error_message = error.message
+                    tool_content = json.dumps({"error": error_message}, ensure_ascii=False)
+                latency_ms = int((time.perf_counter() - started) * 1000)
+                mark_approval(
+                    session,
+                    approval_row,
+                    status="executed" if ok else "failed",
+                    result=result_payload,
+                    error=error_message,
+                )
+            else:
+                operation = get_operation(app, api_id)
+                if operation is None:
+                    error_message = "接口不存在或已下线"
+                    tool_content = json.dumps({"error": error_message}, ensure_ascii=False)
+                    mark_approval(session, approval_row, status="failed", error=error_message)
+                elif not operation.supported:
+                    error_message = "该接口需要文件或表单上传，请在对应页面操作"
+                    tool_content = json.dumps({"error": error_message}, ensure_ascii=False)
+                    mark_approval(session, approval_row, status="failed", error=error_message)
+                else:
+                    multipart_file = None
+                    try:
+                        multipart_file = load_multipart_attachment(
+                            admin_id=int(admin.id), operation=operation, body=request_body
+                        )
+                    except ValueError as err:
+                        ok = False
+                        error_message = str(err)
+                        tool_content = json.dumps({"error": error_message}, ensure_ascii=False)
+                        mark_approval(session, approval_row, status="failed", error=error_message)
+                    else:
+                        outcome = await execute_api(
+                            app,
+                            token,
+                            operation,
+                            path_params=path_params,
+                            query=query,
+                            body=request_body,
+                            multipart_file=multipart_file,
+                            timeout_seconds=120.0,
+                        )
+                        ok = bool(outcome.get("ok"))
+                        result_payload = rewrite_public_links(outcome.get("data"), public_origin) if ok else None
+                        error_message = str(outcome.get("error") or "")
+                        latency_ms = int((time.perf_counter() - started) * 1000)
+                        tool_content = (
+                            llm_result(
+                                result_payload,
+                                admin_id=int(admin.id),
+                                conversation_id=conversation_id,
+                                tool_name=api_id,
+                            )
+                            if ok
+                            else json.dumps({"error": error_message or "执行失败"}, ensure_ascii=False)
+                        )
+                        if ok:
+                            invalidate_keys = invalidate_keys_for_path(operation.path)
+                        mark_approval(
+                            session,
+                            approval_row,
+                            status="executed" if ok else "failed",
+                            result=result_payload,
+                            error=error_message,
+                        )
+        append_message(
+            session,
+            conversation_id,
+            "tool",
+            tool_content,
+            tool_call_id=tool_call_id,
+            tool_name=tool_name,
+            meta={
+                "ok": ok,
+                "result": result_payload,
+                "summary": summary if ok else (error_message or "执行失败"),
+                "error": error_message,
+                "latency_ms": latency_ms,
+                "kind": "approval",
+            },
+        )
+        session.commit()
+    except Exception as error:  # noqa: BLE001
+        session.rollback()
+        ok = False
+        result_payload = None
+        error_message = f"审批执行失败：{error}"
+        try:
+            fallback = get_session_factory()()
+            try:
+                approval_row = fallback.get(AssistantApproval, approval_id)
+                if approval_row is not None:
+                    conversation_id = approval_row.conversation_id
+                    tool_call_id = approval_row.tool_call_id
+                    mark_approval(fallback, approval_row, status="failed", error=error_message)
+                if conversation_id:
+                    append_message(
+                        fallback,
+                        conversation_id,
+                        "tool",
+                        json.dumps({"error": error_message}, ensure_ascii=False),
+                        tool_call_id=tool_call_id,
+                        tool_name=tool_name,
+                        meta={"ok": False, "result": None, "summary": error_message, "error": error_message, "latency_ms": 0},
+                    )
+                fallback.commit()
+            finally:
+                fallback.close()
+        except Exception:  # noqa: BLE001
+            pass
+    finally:
+        session.close()
+
+    tool_result_payload = {
+        "id": tool_call_id,
+        "name": tool_name,
+        "ok": ok,
+        "summary": summary if ok else (error_message or "执行失败"),
+        "result": result_payload,
+        "error": error_message,
+        "latency_ms": latency_ms,
+        "kind": "approval",
+        "api_id": api_id,
+        "method": method,
+        "path": path,
+        "reason": reason,
+    }
+    return conversation_id, tool_result_payload, invalidate_keys
 
 
 @router.post("/approvals/{approval_id}/decision")
@@ -321,180 +889,141 @@ async def decide_approval(
         )
     db.commit()
 
-    admin_id = int(admin.id)
-    admin_name = str(admin.username)
-    conversation_id = row.conversation_id
-    tool_call_id = row.tool_call_id
-    api_id = row.api_id
-    tool_name = "mcp_call" if api_id.startswith("MCP ") else "api_call"
-    method = row.method
-    path = row.path
-    summary = row.summary
-    reason = row.reason
-    path_params = json.loads(row.path_params_json or "{}")
-    query = json.loads(row.query_json or "{}")
-    request_body = json.loads(row.body_json) if row.body_json else None
     page = body.get("page")
     page_context = page if isinstance(page, dict) else None
     token = _request_token(request)
     app = request.app
     public_origin = public_origin_from_request(request)
 
-    started = time.perf_counter()
-    ok = False
-    result_payload: object = None
-    error_message = ""
-    latency_ms = 0
-    session = get_session_factory()()
+    conversation_id, tool_result_payload, invalidate_keys = await _execute_single_approval(
+        approval_id=approval_id,
+        decision=decision,
+        admin=admin,
+        token=token,
+        app=app,
+        public_origin=public_origin,
+    )
+
+    prelude: list[tuple[str, dict[str, Any]]] = [("tool_result", tool_result_payload)]
+    if invalidate_keys:
+        prelude.append(("invalidate", {"keys": invalidate_keys}))
+
+    # 若同一会话还有其他待审批项（批量审批场景），先等待其余项处理完毕再继续模型对话
+    check_session = get_session_factory()()
     try:
-        approval_row = session.get(AssistantApproval, approval_id)
-        if approval_row is None:
-            raise RuntimeError("审批记录不存在")
-        if decision == "reject":
-            error_message = "用户拒绝执行"
-            tool_content = json.dumps(
-                {"error": error_message, "code": "user_rejected"}, ensure_ascii=False
-            )
-            mark_approval(session, approval_row, status="rejected", error=error_message)
-        else:
-            if tool_name == "mcp_call":
-                try:
-                    result_payload = await invoke_for_admin(
-                        session,
-                        admin=admin,
-                        tool_name=api_id[4:].strip(),
-                        payload=request_body if isinstance(request_body, dict) else {},
-                    )
-                    result_payload = rewrite_public_links(result_payload, public_origin)
-                    ok = True
-                    error_message = ""
-                    tool_content = llm_result(result_payload)
-                except CapabilityError as error:
-                    ok = False
-                    result_payload = None
-                    error_message = error.message
-                    tool_content = json.dumps({"error": error_message}, ensure_ascii=False)
-                latency_ms = int((time.perf_counter() - started) * 1000)
-                mark_approval(
-                    session,
-                    approval_row,
-                    status="executed" if ok else "failed",
-                    result=result_payload,
-                    error=error_message,
-                )
-            else:
-                operation = get_operation(app, api_id)
-                if operation is None:
-                    error_message = "接口不存在或已下线"
-                    tool_content = json.dumps({"error": error_message}, ensure_ascii=False)
-                    mark_approval(session, approval_row, status="failed", error=error_message)
-                elif not operation.supported:
-                    error_message = "该接口需要文件或表单上传，请在对应页面操作"
-                    tool_content = json.dumps({"error": error_message}, ensure_ascii=False)
-                    mark_approval(session, approval_row, status="failed", error=error_message)
-                else:
-                    outcome = await execute_api(
-                        app,
-                        token,
-                        operation,
-                        path_params=path_params,
-                        query=query,
-                        body=request_body,
-                        timeout_seconds=120.0,
-                    )
-                    ok = bool(outcome.get("ok"))
-                    result_payload = rewrite_public_links(outcome.get("data"), public_origin) if ok else None
-                    error_message = str(outcome.get("error") or "")
-                    latency_ms = int((time.perf_counter() - started) * 1000)
-                    tool_content = (
-                        llm_result(result_payload)
-                        if ok
-                        else json.dumps({"error": error_message or "执行失败"}, ensure_ascii=False)
-                    )
-                    mark_approval(
-                        session,
-                        approval_row,
-                        status="executed" if ok else "failed",
-                        result=result_payload,
-                        error=error_message,
-                    )
-        append_message(
-            session,
-            conversation_id,
-            "tool",
-            tool_content,
-            tool_call_id=tool_call_id,
-            tool_name=tool_name,
-            meta={
-                "ok": ok,
-                "result": result_payload,
-                "summary": summary if ok else (error_message or "执行失败"),
-                "error": error_message,
-                "latency_ms": latency_ms,
-                "kind": "approval",
-            },
-        )
-        session.commit()
-    except Exception as error:  # noqa: BLE001
-        session.rollback()
-        ok = False
-        result_payload = None
-        error_message = f"审批执行失败：{error}"
-        try:
-            fallback = get_session_factory()()
-            try:
-                approval_row = fallback.get(AssistantApproval, approval_id)
-                if approval_row is not None:
-                    mark_approval(fallback, approval_row, status="failed", error=error_message)
-                append_message(
-                    fallback,
-                    conversation_id,
-                    "tool",
-                    json.dumps({"error": error_message}, ensure_ascii=False),
-                    tool_call_id=tool_call_id,
-                    tool_name=tool_name,
-                    meta={"ok": False, "result": None, "summary": error_message, "error": error_message, "latency_ms": 0},
-                )
-                fallback.commit()
-            finally:
-                fallback.close()
-        except Exception:  # noqa: BLE001
-            pass
+        remaining = pending_approvals(check_session, conversation_id)
     finally:
-        session.close()
+        check_session.close()
 
-    tool_result_payload = {
-        "id": tool_call_id,
-        "name": tool_name,
-        "ok": ok,
-        "summary": summary if ok else (error_message or "执行失败"),
-        "result": result_payload,
-        "error": error_message,
-        "latency_ms": latency_ms,
-        "kind": "approval",
-        "api_id": api_id,
-        "method": method,
-        "path": path,
-        "reason": reason,
-    }
+    if remaining:
+        async def partial_events():
+            for ev_name, ev_data in prelude:
+                yield ev_name, ev_data
+            yield "done", {
+                "conversation_id": conversation_id,
+                "message_id": None,
+                "awaiting_approval": True,
+            }
 
-    async def events():
-        yield "tool_result", tool_result_payload
-        async for item in run_turn(
-            admin_id=admin_id,
-            admin_name=admin_name,
-            conversation_id=conversation_id,
-            user_text=None,
-            page=page_context,
-            is_disconnected=request.is_disconnected,
+        return StreamingResponse(_with_heartbeat(partial_events()), media_type="text/event-stream", headers=SSE_HEADERS)
+
+    run = _start_background_turn(
+        admin_id=int(admin.id),
+        admin_name=str(admin.username),
+        conversation_id=conversation_id,
+        user_text=None,
+        page_context=page_context,
+        token=token,
+        app=app,
+        continuation=True,
+        public_origin=public_origin,
+        prelude=prelude,
+    )
+
+    async def stream():
+        async for chunk in _with_heartbeat_seq(run_manager.subscribe(run, after_seq=0)):
+            yield chunk
+
+    return StreamingResponse(stream(), media_type="text/event-stream", headers=SSE_HEADERS)
+
+
+@router.post("/approvals/batch-decision")
+async def decide_approvals_batch(
+    request: Request,
+    payload: dict | None = None,
+    admin: Admin = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    """批量审批同一会话的多个待确认操作，全部执行完毕后自动续跑对话。"""
+    body = payload or {}
+    conversation_id = str(body.get("conversation_id") or "").strip()
+    raw_decisions = body.get("decisions")
+    if not conversation_id or not isinstance(raw_decisions, list) or not raw_decisions:
+        raise _error("请提供 conversation_id 和 decisions")
+    _owned_conversation(db, admin, conversation_id)
+
+    claimed: list[tuple[str, str]] = []
+    for item in raw_decisions:
+        if not isinstance(item, dict):
+            continue
+        aid = str(item.get("approval_id") or "").strip()
+        dec = str(item.get("decision") or "").strip()
+        if not aid or dec not in {"approve", "reject"}:
+            raise _error("每项审批必须提供合法的 approval_id 和 decision")
+        row = get_approval(db, admin.id, aid)
+        if row is None or row.conversation_id != conversation_id or row.status != "pending":
+            continue
+        if claim_approval(db, row, dec):
+            claimed.append((aid, dec))
+    db.commit()
+    if not claimed:
+        raise HTTPException(
+            status_code=409,
+            detail={"error": {"type": "approval_done", "message": "没有待处理的审批操作"}},
+        )
+
+    page = body.get("page")
+    page_context = page if isinstance(page, dict) else None
+    token = _request_token(request)
+    app = request.app
+    public_origin = public_origin_from_request(request)
+
+    prelude: list[tuple[str, dict[str, Any]]] = []
+    all_invalidates: list[str] = []
+    for aid, dec in claimed:
+        _cid, result_item, inv_keys = await _execute_single_approval(
+            approval_id=aid,
+            decision=dec,
+            admin=admin,
             token=token,
             app=app,
-            continuation=True,
             public_origin=public_origin,
-        ):
-            yield item
+        )
+        prelude.append(("tool_result", result_item))
+        for k in inv_keys:
+            if k not in all_invalidates:
+                all_invalidates.append(k)
+    if all_invalidates:
+        prelude.append(("invalidate", {"keys": all_invalidates}))
 
-    return StreamingResponse(_with_heartbeat(events()), media_type="text/event-stream", headers=SSE_HEADERS)
+    run = _start_background_turn(
+        admin_id=int(admin.id),
+        admin_name=str(admin.username),
+        conversation_id=conversation_id,
+        user_text=None,
+        page_context=page_context,
+        token=token,
+        app=app,
+        continuation=True,
+        public_origin=public_origin,
+        prelude=prelude,
+    )
+
+    async def stream():
+        async for chunk in _with_heartbeat_seq(run_manager.subscribe(run, after_seq=0)):
+            yield chunk
+
+    return StreamingResponse(stream(), media_type="text/event-stream", headers=SSE_HEADERS)
 
 
 @router.get("/approvals/{approval_id}")

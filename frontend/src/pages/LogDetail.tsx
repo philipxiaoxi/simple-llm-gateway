@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, RefreshCw } from 'lucide-react'
 import { Link, useParams } from 'react-router-dom'
+import { useAssistantPageContext } from '../components/assistant/AssistantProvider'
 import { LogContent } from '../components/LogContent'
 import { LogConversation } from '../components/LogConversation'
 import { LogErrorDetail } from '../components/LogErrorDetail'
@@ -48,6 +49,20 @@ export function LogDetailPage() {
     enabled: ready,
     retry: false,
   })
+
+  useAssistantPageContext(
+    data
+      ? [
+          `日志 #${data.id}`,
+          `状态=${data.status}${data.http_status ? `(${data.http_status})` : ''}`,
+          `模型=${data.model || '-'}`,
+          `账号=${data.account_name || '-'}`,
+          data.error_message ? `错误=${data.error_message.slice(0, 300)}` : '',
+        ]
+          .filter(Boolean)
+          .join(' | ')
+      : '',
+  )
 
   const { data: turnsData } = useQuery({
     queryKey: ['log-turns', id],

@@ -4,7 +4,7 @@ import { useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { EmptyState, ListSkeleton } from './data-view'
 import { ExternalMcpHeartbeat } from './ExternalMcpHeartbeat'
-import { Badge, Button, Card, Dialog, Field, Input, Select } from './ui'
+import { Badge, Button, Card, Dialog, Field, Input, Select, Switch } from './ui'
 import { api, webHeaders, type ExternalMcpCredential, type ExternalMcpService, type McpCatalogItem } from '../lib/api'
 import { useCan } from '../lib/session'
 import { copyText, errorMessage } from '../lib/utils'
@@ -203,6 +203,14 @@ export function ExternalSdkServices({ catalogItem, onClose }: { catalogItem?: Mc
       void client.invalidateQueries({ queryKey: ['mcp-key-integration'] })
     },
   })
+  const toggleAssistant = useMutation({
+    mutationFn: ({ id, allow }: { id: string; allow: boolean }) => api.externalMcpSetAssistant(id, allow),
+    onSuccess: (updated) => {
+      void client.invalidateQueries({ queryKey: serviceKey })
+      toast.success(updated.allow_assistant ? '已向内置 AI 助手开放此服务' : '已对内置 AI 助手关闭此服务')
+    },
+    onError: (error) => toast.error(errorMessage(error, '更新 AI 助手访问开关失败')),
+  })
   const open = (next: ServiceAction) => { save.reset(); setName(next.type === 'edit' ? next.service.name : ''); setAction(next) }
   const close = () => { if (!save.isPending) setAction(null) }
   const needsName = action?.type === 'create' || action?.type === 'edit'
@@ -239,6 +247,17 @@ export function ExternalSdkServices({ catalogItem, onClose }: { catalogItem?: Mc
             <div><dt>版本</dt><dd className="break-all">{service.version ?? '—'}</dd></div>
             <div><dt>最近心跳</dt><dd>{date(service.last_seen_at)}</dd></div>
           </dl>
+          {canManage ? <div className="flex items-center justify-between gap-3 rounded-lg border border-line bg-panel-2/50 px-3 py-2">
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-paper">允许内置 AI 助手调用</div>
+              <div className="text-[11px] text-mist">开启后有外部服务权限的管理员可在站内 AI 助手中直接发现并调用此服务。</div>
+            </div>
+            <Switch
+              checked={service.allow_assistant ?? true}
+              disabled={toggleAssistant.isPending}
+              onCheckedChange={(checked) => toggleAssistant.mutate({ id: service.id, allow: checked })}
+            />
+          </div> : null}
           {canManage ? <div className="flex flex-wrap gap-2 border-t border-line pt-3">
             <Button variant="line" size="sm" onClick={() => open({ type: 'edit', service })}><Pencil size={14} />编辑名称</Button>
             {service.online ? <Button variant="line" size="sm" onClick={() => open({ type: 'remove', service })}>移除当前注册</Button> : null}

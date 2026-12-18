@@ -1,4 +1,4 @@
-import { Brain, Check, ChevronDown, Copy, Sparkles } from 'lucide-react'
+import { Brain, Check, ChevronDown, Copy, Paperclip, Pencil, RotateCw, Sparkles, X } from 'lucide-react'
 import { useState } from 'react'
 
 import { notifyOk } from '../../lib/toast'
@@ -45,18 +45,91 @@ function ReasoningBlock({ content, live }: { content: string; live: boolean }) {
 
 export function MessageBubble({
   message,
+  disabled = false,
   onDecideApproval,
+  onRegenerate,
 }: {
   message: UiMessage
+  disabled?: boolean
   onDecideApproval: (approvalId: string, decision: 'approve' | 'reject') => void
+  onRegenerate?: (serverMessageId: number, editedContent?: string) => void
 }) {
   const [copied, setCopied] = useState(false)
+  const [editing, setEditing] = useState(false)
+  const [editText, setEditText] = useState(message.content)
 
   if (message.role === 'user') {
+    const attachments = message.attachments ?? []
     return (
-      <div className="flex min-w-0 justify-end">
-        <div className="max-w-[86%] rounded-2xl rounded-br-md bg-signal px-3.5 py-2 text-sm leading-6 text-on-signal shadow-[0_6px_24px_-12px_rgba(200,245,66,0.7)]">
-          <div className="whitespace-pre-wrap break-words">{message.content}</div>
+      <div className="group flex min-w-0 justify-end">
+        <div className="relative max-w-[86%]">
+          {editing ? (
+            <div className="w-72 rounded-2xl border border-signal/50 bg-panel-2 p-2.5 text-paper shadow-menu">
+              <textarea
+                value={editText}
+                onChange={(event) => setEditText(event.target.value)}
+                rows={3}
+                className="w-full resize-none rounded-lg border border-line bg-control px-2.5 py-1.5 text-sm text-paper outline-none focus:border-signal"
+              />
+              <div className="mt-2 flex justify-end gap-1.5">
+                <button
+                  type="button"
+                  className="inline-flex h-7 items-center gap-1 rounded-md border border-line px-2 text-xs text-mist hover:text-paper"
+                  onClick={() => {
+                    setEditing(false)
+                    setEditText(message.content)
+                  }}
+                >
+                  <X size={12} /> 取消
+                </button>
+                <button
+                  type="button"
+                  disabled={!editText.trim() || disabled}
+                  className="inline-flex h-7 items-center gap-1 rounded-md bg-signal px-2.5 text-xs font-medium text-on-signal disabled:opacity-40"
+                  onClick={() => {
+                    if (message.serverId && onRegenerate) {
+                      onRegenerate(message.serverId, editText.trim())
+                    }
+                    setEditing(false)
+                  }}
+                >
+                  重发
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="rounded-2xl rounded-br-md bg-signal px-3.5 py-2 text-sm leading-6 text-on-signal shadow-[0_6px_24px_-12px_rgba(200,245,66,0.7)]">
+              {attachments.length ? (
+                <div className="mb-1.5 flex flex-wrap gap-1.5">
+                  {attachments.map((att) => (
+                    <span
+                      key={att.id}
+                      className="inline-flex max-w-full items-center gap-1 rounded-lg bg-black/15 px-2 py-0.5 text-[11px] font-medium"
+                    >
+                      <Paperclip size={11} className="shrink-0" />
+                      <span className="truncate">{att.filename}</span>
+                      {att.size_label ? <span className="shrink-0 opacity-75">({att.size_label})</span> : null}
+                    </span>
+                  ))}
+                </div>
+              ) : null}
+              {message.content ? <div className="whitespace-pre-wrap break-words">{message.content}</div> : null}
+            </div>
+          )}
+          {!editing && message.serverId && onRegenerate && !disabled ? (
+            <button
+              type="button"
+              aria-label="编辑并重发"
+              title="编辑并重发"
+              onClick={() => {
+                setEditText(message.content)
+                setEditing(true)
+              }}
+              className="absolute -left-7 top-1 hidden h-6 w-6 items-center justify-center rounded-full border border-line bg-panel text-mist shadow-menu transition-colors hover:text-paper group-hover:flex"
+            >
+              <Pencil size={11} />
+            </button>
+          ) : null}
         </div>
       </div>
     )
@@ -126,25 +199,40 @@ export function MessageBubble({
               {message.error}
             </div>
           ) : null}
-          {hasBody ? (
-            <button
-              type="button"
-              className="absolute -right-1 -top-3 hidden h-7 w-7 items-center justify-center rounded-full border border-line bg-panel text-mist shadow-menu transition-colors hover:text-paper group-hover:flex md:h-6 md:w-6"
-              aria-label="复制回复"
-              title="复制回复"
-              onClick={async () => {
-                try {
-                  await copyText(message.content)
-                  setCopied(true)
-                  notifyOk('已复制')
-                  window.setTimeout(() => setCopied(false), 1500)
-                } catch {
-                  notifyOk('复制失败')
-                }
-              }}
-            >
-              {copied ? <Check size={12} /> : <Copy size={12} />}
-            </button>
+          {hasBody || (message.serverId && onRegenerate && !disabled) ? (
+            <div className="absolute -right-1 -top-3 hidden items-center gap-1 group-hover:flex">
+              {message.serverId && onRegenerate && !disabled ? (
+                <button
+                  type="button"
+                  className="flex h-7 w-7 items-center justify-center rounded-full border border-line bg-panel text-mist shadow-menu transition-colors hover:text-signal md:h-6 md:w-6"
+                  aria-label="重新生成"
+                  title="重新生成"
+                  onClick={() => onRegenerate(message.serverId!)}
+                >
+                  <RotateCw size={11} />
+                </button>
+              ) : null}
+              {hasBody ? (
+                <button
+                  type="button"
+                  className="flex h-7 w-7 items-center justify-center rounded-full border border-line bg-panel text-mist shadow-menu transition-colors hover:text-paper md:h-6 md:w-6"
+                  aria-label="复制回复"
+                  title="复制回复"
+                  onClick={async () => {
+                    try {
+                      await copyText(message.content)
+                      setCopied(true)
+                      notifyOk('已复制')
+                      window.setTimeout(() => setCopied(false), 1500)
+                    } catch {
+                      notifyOk('复制失败')
+                    }
+                  }}
+                >
+                  {copied ? <Check size={12} /> : <Copy size={12} />}
+                </button>
+              ) : null}
+            </div>
           ) : null}
         </div>
       </div>

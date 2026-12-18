@@ -290,6 +290,10 @@ def _ensure_columns(engine: Engine) -> None:
             connection.execute(text("ALTER TABLE external_mcp_services ADD COLUMN deleted_at DATETIME"))
         if "heartbeat_since" not in external_columns:
             connection.execute(text("ALTER TABLE external_mcp_services ADD COLUMN heartbeat_since DATETIME"))
+        if "allow_assistant" not in external_columns:
+            connection.execute(
+                text("ALTER TABLE external_mcp_services ADD COLUMN allow_assistant BOOLEAN DEFAULT 1 NOT NULL")
+            )
         external_call_columns = {row[1] for row in connection.execute(text("PRAGMA table_info(external_mcp_calls)"))}
         if external_call_columns and "inputs" not in external_call_columns:
             connection.execute(text("ALTER TABLE external_mcp_calls ADD COLUMN inputs TEXT DEFAULT '[]' NOT NULL"))
@@ -557,6 +561,42 @@ def _ensure_columns(engine: Engine) -> None:
         _ensure_api_key_accounts(connection)
         _backfill_account_model_prefixes(connection)
         _ensure_admin_role_columns(connection)
+        _ensure_assistant_columns(connection)
+
+
+def _ensure_assistant_columns(connection) -> None:  # type: ignore[no-untyped-def]
+    """assistant_settings / assistant_conversations 增量列（幂等）。"""
+    settings_columns = {row[1] for row in connection.execute(text("PRAGMA table_info(assistant_settings)"))}
+    if settings_columns:
+        for column, statement in {
+            "allow_external_mcp": "ALTER TABLE assistant_settings ADD COLUMN allow_external_mcp BOOLEAN DEFAULT 1 NOT NULL",
+            "external_mcp_allowlist_json": "ALTER TABLE assistant_settings ADD COLUMN external_mcp_allowlist_json TEXT DEFAULT '[]' NOT NULL",
+            "allow_deepseek_web": "ALTER TABLE assistant_settings ADD COLUMN allow_deepseek_web BOOLEAN DEFAULT 0 NOT NULL",
+            "allow_deepseek_media": "ALTER TABLE assistant_settings ADD COLUMN allow_deepseek_media BOOLEAN DEFAULT 0 NOT NULL",
+            "model_presets_json": "ALTER TABLE assistant_settings ADD COLUMN model_presets_json TEXT DEFAULT '[]' NOT NULL",
+        }.items():
+            if column not in settings_columns:
+                connection.execute(text(statement))
+    conv_columns = {row[1] for row in connection.execute(text("PRAGMA table_info(assistant_conversations)"))}
+    if conv_columns:
+        if "override_account_id" not in conv_columns:
+            connection.execute(text("ALTER TABLE assistant_conversations ADD COLUMN override_account_id INTEGER"))
+        if "override_model" not in conv_columns:
+            connection.execute(
+                text("ALTER TABLE assistant_conversations ADD COLUMN override_model VARCHAR(256) DEFAULT '' NOT NULL")
+            )
+        if "enabled_skills_json" not in conv_columns:
+            connection.execute(
+                text("ALTER TABLE assistant_conversations ADD COLUMN enabled_skills_json TEXT DEFAULT '[]' NOT NULL")
+            )
+        if "context_summary" not in conv_columns:
+            connection.execute(
+                text("ALTER TABLE assistant_conversations ADD COLUMN context_summary TEXT DEFAULT '' NOT NULL")
+            )
+        if "summary_until_message_id" not in conv_columns:
+            connection.execute(
+                text("ALTER TABLE assistant_conversations ADD COLUMN summary_until_message_id INTEGER DEFAULT 0 NOT NULL")
+            )
 
 
 def _ensure_admin_role_columns(connection) -> None:  # type: ignore[no-untyped-def]

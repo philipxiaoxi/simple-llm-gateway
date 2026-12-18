@@ -508,6 +508,11 @@ class ServiceInput(BaseModel):
     name: str = Field(min_length=1, max_length=100)
 
 
+class ServicePatchInput(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+    allow_assistant: bool | None = None
+
+
 class CredentialInput(ServiceInput):
     days: Literal[7, 30, 90] | None = None
     replaces_id: str | None = Field(default=None, max_length=32)
@@ -571,6 +576,7 @@ def services():
                 ExternalMcpInstance.revision == ext.digest(service.manifest))).all()
             last = service.last_seen_at
             items.append({"id": service.id, "name": service.name, "online": bool(online), "online_instances": len(online),
+                "allow_assistant": bool(service.allow_assistant),
                 "last_seen_at": ext.stamp(last) if last else None,
                 "version": json.loads(service.manifest)["version"] if service.manifest else None,
                 "pending_revision": ext.digest(service.pending_manifest) if service.pending_manifest else None,
@@ -635,16 +641,28 @@ def list_heartbeats(service_id: str, period: Literal["1h", "24h"] = "1h"):
 
 
 @admin_router.patch("/{service_id}", dependencies=[manage])
-def rename_service(service_id: str, payload: ServiceInput, actor: Actor):
-    name = payload.name.strip()
-    if not name:
+def rename_service(service_id: str, payload: ServicePatchInput, actor: Actor):
+    name = payload.name.strip() if payload.name is not None else None
+    if payload.name is not None and not name:
         raise ext.fail(422, "invalid_name", "名称不能为空")
     with ext.write_session() as db:
         service = service_for(db, service_id)
-        if service.name != name:
+        if name is not None and service.name != name:
             audit(db, actor, service_id, "service_renamed", previous_name=service.name, name=name)
             service.name = name
-    return {"id": service_id, "name": name}
+        if payload.allow_assistant is not None and bool(service.allow_assistant) != payload.allow_assistant:
+            audit(
+                db,
+                actor,
+                service_id,
+                "assistant_access_updated",
+                allow_assistant=payload.allow_assistant,
+            )
+            service.allow_assistant = payload.allow_assistant
+        result: dict[str, object] = {"id": service_id, "name": service.name}
+        if payload.allow_assistant is not None:
+            result["allow_assistant"] = bool(service.allow_assistant)
+    return result
 
 
 @admin_router.delete("/{service_id}", status_code=204, dependencies=[manage])

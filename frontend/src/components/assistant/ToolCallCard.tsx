@@ -1,14 +1,21 @@
 import {
   AlertTriangle,
+  BookOpen,
   CheckCircle2,
   ChevronDown,
   Clock3,
   Compass,
+  Download,
   ExternalLink,
+  FileAudio,
   FileSearch,
+  FileText,
+  FileVideo,
   Loader2,
   PlugZap,
   Search,
+  Server,
+  ShieldAlert,
   ShieldCheck,
   X,
 } from 'lucide-react'
@@ -18,8 +25,23 @@ import { toolLabel, toolLink, toolStatusLabel } from '../../lib/assistant'
 import { cn, formatDuration } from '../../lib/utils'
 import type { UiToolCall } from './AssistantProvider'
 
+type ArtifactItem = {
+  filename: string
+  contentType: string
+  sizeBytes?: number
+  downloadUrl: string
+  expiresAt?: string
+}
+
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null
+}
+
+function formatBytes(bytes?: number) {
+  if (!bytes || bytes <= 0) return ''
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`
+  return `${bytes} B`
 }
 
 function apiIdFor(call: UiToolCall): string {
@@ -40,8 +62,12 @@ function pathOf(call: UiToolCall): string {
 }
 
 function ToolIcon({ call, size = 14 }: { call: UiToolCall; size?: number }) {
-  if (call.name === 'api_search' || call.name === 'mcp_search') return <Search size={size} />
-  if (call.name === 'api_describe' || call.name === 'mcp_describe') return <FileSearch size={size} />
+  const inner = call.name === 'mcp_call' ? String(call.arguments.tool_name || '') : ''
+  if (inner.startsWith('ext_')) return <Server size={size} />
+  if (call.name === 'api_search' || call.name === 'mcp_search' || call.name === 'skill_search') return <Search size={size} />
+  if (call.name === 'api_describe' || call.name === 'mcp_describe' || call.name === 'read_output') return <FileSearch size={size} />
+  if (call.name === 'skill_read') return <BookOpen size={size} />
+  if (call.name === 'task_wait') return <Clock3 size={size} />
   if (call.name === 'api_call' || call.name === 'mcp_call') return <PlugZap size={size} />
   if (call.name === 'ui_navigate') return <Compass size={size} />
   return <PlugZap size={size} />
@@ -69,27 +95,93 @@ function apiLink(call: UiToolCall): string | null {
   return toolLink(call.name, call.result)
 }
 
+function safeUrl(value: string | null): string | null {
+  if (!value) return null
+  if (value.startsWith('/') || /^https?:\/\//i.test(value)) return value
+  return null
+}
+
+function collectArtifacts(result: unknown): ArtifactItem[] {
+  const data = asRecord(result)
+  if (!data) return []
+  const rawList = Array.isArray(data.artifacts) ? data.artifacts : []
+  const items: ArtifactItem[] = []
+  for (const raw of rawList) {
+    const rec = asRecord(raw)
+    if (!rec) continue
+    const url = safeUrl(String(rec.download_url ?? rec.url ?? ''))
+    if (!url) continue
+    items.push({
+      filename: String(rec.filename ?? '产物文件'),
+      contentType: String(rec.content_type ?? rec.mime_type ?? 'application/octet-stream'),
+      sizeBytes: typeof rec.size_bytes === 'number' ? rec.size_bytes : undefined,
+      downloadUrl: url,
+      expiresAt: typeof rec.expires_at === 'string' ? rec.expires_at : undefined,
+    })
+  }
+  return items
+}
+
 function collectImages(result: unknown): string[] {
   const data = asRecord(result)
   if (!data) return []
-  const lists = [data.media, data.results, data.items].filter(Array.isArray) as unknown[][]
+  const nestedData = asRecord(data.data)
+  const lists = [
+    data.media,
+    data.results,
+    data.items,
+    data.artifacts,
+    nestedData?.media,
+    nestedData?.results,
+  ].filter(Array.isArray) as unknown[][]
   const urls: string[] = []
   for (const list of lists) {
     for (const item of list) {
       const record = asRecord(item)
       if (!record) continue
       const contentType = String(record.content_type ?? record.mime_type ?? '')
-      const candidate = String(record.thumb_url ?? record.url ?? record.cover_url ?? record.image_url ?? '')
+      const candidate = String(record.thumb_url ?? record.url ?? record.cover_url ?? record.image_url ?? record.download_url ?? '')
       if (!candidate) continue
       if (contentType && !contentType.startsWith('image/') && !record.thumb_url) continue
+      if (!contentType && record.download_url && !/\.(png|jpe?g|webp|gif)(\?|$)/i.test(candidate)) continue
       if (!/^https?:\/\//.test(candidate) && !candidate.startsWith('/')) continue
       if (!urls.includes(candidate)) urls.push(candidate)
       if (urls.length >= 4) return urls
     }
   }
-  const cover = String(data.cover_url ?? data.thumb_url ?? '')
+  const cover = String(data.cover_url ?? data.thumb_url ?? nestedData?.cover_url ?? '')
   if (cover && !urls.includes(cover)) urls.unshift(cover)
   return urls.slice(0, 4)
+}
+
+function collectMediaPlayers(result: unknown): { audio: ArtifactItem[]; video: ArtifactItem[] } {
+  const artifacts = collectArtifacts(result)
+  const audio: ArtifactItem[] = []
+  const video: ArtifactItem[] = []
+  for (const item of artifacts) {
+    if (item.contentType.startsWith('audio/')) audio.push(item)
+    else if (item.contentType.startsWith('video/')) video.push(item)
+  }
+  const data = asRecord(result)
+  const nestedData = asRecord(data?.data)
+  const mediaList = Array.isArray(data?.media)
+    ? data.media
+    : Array.isArray(nestedData?.media)
+      ? nestedData.media
+      : []
+  for (const raw of mediaList) {
+    const rec = asRecord(raw)
+    if (!rec) continue
+    const ct = String(rec.content_type ?? rec.mime_type ?? '')
+    const url = safeUrl(String(rec.url ?? rec.download_url ?? ''))
+    if (!url) continue
+    if (ct.startsWith('video/') && !video.some((v) => v.downloadUrl === url)) {
+      video.push({ filename: String(rec.filename ?? '视频产物'), contentType: ct, downloadUrl: url })
+    } else if (ct.startsWith('audio/') && !audio.some((a) => a.downloadUrl === url)) {
+      audio.push({ filename: String(rec.filename ?? '音频产物'), contentType: ct, downloadUrl: url })
+    }
+  }
+  return { audio: audio.slice(0, 2), video: video.slice(0, 2) }
 }
 
 function collectDownload(result: unknown): string | null {
@@ -124,12 +216,6 @@ function redactForDisplay(value: unknown, depth = 0): unknown {
   return value
 }
 
-function safeUrl(value: string | null): string | null {
-  if (!value) return null
-  if (value.startsWith('/') || /^https?:\/\//i.test(value)) return value
-  return null
-}
-
 function jsonPreview(value: unknown, max = 3600) {
   if (value == null) return ''
   try {
@@ -140,7 +226,7 @@ function jsonPreview(value: unknown, max = 3600) {
   }
 }
 
-function SearchResults({ result }: { result: unknown }) {
+function SearchResults({ result, isMcp = false }: { result: unknown; isMcp?: boolean }) {
   const data = asRecord(result)
   const items = Array.isArray(data?.items) ? data.items : []
   if (!items.length) return null
@@ -148,30 +234,33 @@ function SearchResults({ result }: { result: unknown }) {
     <details className="group border-t border-line/60">
       <summary className="flex cursor-pointer list-none items-center gap-1 px-3 py-2 text-[11px] text-mist transition-colors hover:text-paper [&::-webkit-details-marker]:hidden">
         <ChevronDown size={12} className="shrink-0 transition-transform group-open:rotate-180" />
-        接口信息
+        {isMcp ? '能力工具' : '接口信息'}
         <span className="text-mist-soft">· {items.length} 个</span>
       </summary>
       <div className="border-t border-line/60 px-2 py-1.5">
-        {items.slice(0, 4).map((raw, index) => {
+        {items.slice(0, 5).map((raw, index) => {
           const item = asRecord(raw)
           if (!item) return null
-          const method = String(item.method || '')
+          const method = String(item.method || (item.source === 'external' ? 'SDK' : 'MCP'))
+          const title = String(item.path || item.tool || '')
           return (
-            <div key={`${item.id || index}`} className="flex min-w-0 items-start gap-2 rounded-md px-1 py-1.5">
+            <div key={`${item.id || item.tool || index}`} className="flex min-w-0 items-start gap-2 rounded-md px-1 py-1.5">
               <span className={cn('mt-0.5 shrink-0 rounded border px-1 py-0.5 font-mono text-[9px]', methodTone(method))}>
-                {method || 'API'}
+                {method}
               </span>
               <div className="min-w-0 flex-1">
-                <div className="truncate font-mono text-[10px] text-mist-soft">{String(item.path || '')}</div>
+                <div className="truncate font-mono text-[10px] text-mist-soft">{title}</div>
                 <div className="mt-0.5 line-clamp-2 text-[11px] leading-4 text-mist">{String(item.summary || item.description || '')}</div>
               </div>
-              {item.read_only === false ? (
+              {item.online === false ? (
+                <span className="mt-0.5 shrink-0 text-[9px] text-danger">离线</span>
+              ) : item.read_only === false || item.access === 'approval' ? (
                 <span className="mt-0.5 shrink-0 text-[9px] text-warn">需审批</span>
               ) : null}
             </div>
           )
         })}
-        {items.length > 4 ? <div className="px-1 py-1 text-[10px] text-mist-soft">还有 {items.length - 4} 个结果</div> : null}
+        {items.length > 5 ? <div className="px-1 py-1 text-[10px] text-mist-soft">还有 {items.length - 5} 个结果</div> : null}
       </div>
     </details>
   )
@@ -188,18 +277,29 @@ export function ToolCallCard({
   const path = pathOf(call)
   const approval = call.approval
   const approvalPending = approval?.status === 'pending'
+  const highRisk = Boolean(approval?.high_risk)
   const images = collectImages(call.result)
+  const artifacts = collectArtifacts(call.result)
+  const { audio, video } = collectMediaPlayers(call.result)
   const download = collectDownload(call.result)
   const link = apiLink(call)
   const status = asRecord(call.result)?.status
   const statusText = typeof status === 'string' ? toolStatusLabel(status) : ''
-  const isSearch = call.name === 'api_search'
-  const isDescribe = call.name === 'api_describe'
+  const isSearch = call.name === 'api_search' || call.name === 'mcp_search'
+  const isDescribe = call.name === 'api_describe' || call.name === 'mcp_describe'
   const isNavigate = call.name === 'ui_navigate'
   const innerTool = call.name === 'mcp_call' ? String(call.arguments.tool_name || '') : ''
+  const isExternal = innerTool.startsWith('ext_')
   const rawNavigatePath = isNavigate && call.ok ? String(asRecord(call.result)?.path || call.arguments.path || '') : ''
   const navigatePath = rawNavigatePath.startsWith('/') ? rawNavigatePath : ''
   const externalHref = safeUrl(download || link)
+
+  const progressPct =
+    call.progress && typeof call.progress.progress === 'number'
+      ? call.progress.total && call.progress.total > 0
+        ? Math.min(100, Math.max(0, Math.round((call.progress.progress / call.progress.total) * 100)))
+        : Math.min(100, Math.max(0, Math.round(call.progress.progress)))
+      : null
 
   return (
     <div
@@ -207,9 +307,11 @@ export function ToolCallCard({
         'mt-2 overflow-hidden rounded-xl border bg-panel/70 text-xs transition-colors',
         call.status === 'error'
           ? 'border-danger/35'
-          : approvalPending
-            ? 'border-warn/40 shadow-[0_0_0_1px_rgba(245,185,66,0.08)]'
-            : 'border-line/80',
+          : approvalPending && highRisk
+            ? 'border-danger/50 shadow-[0_0_0_1px_rgba(244,63,94,0.12)]'
+            : approvalPending
+              ? 'border-warn/40 shadow-[0_0_0_1px_rgba(245,185,66,0.08)]'
+              : 'border-line/80',
       )}
     >
       <div className="flex items-center gap-2 px-3 py-2.5">
@@ -218,11 +320,13 @@ export function ToolCallCard({
             'flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border',
             call.status === 'error'
               ? 'border-danger/30 bg-danger/10 text-danger'
-              : approvalPending
-                ? 'border-warn/30 bg-warn/10 text-warn'
-                : call.status === 'running'
-                  ? 'border-signal/30 bg-signal/10 text-signal'
-                  : 'border-ok/25 bg-ok/10 text-ok',
+              : approvalPending && highRisk
+                ? 'border-danger/40 bg-danger/10 text-danger'
+                : approvalPending
+                  ? 'border-warn/30 bg-warn/10 text-warn'
+                  : call.status === 'running'
+                    ? 'border-signal/30 bg-signal/10 text-signal'
+                    : 'border-ok/25 bg-ok/10 text-ok',
           )}
         >
           <ToolIcon call={call} />
@@ -233,6 +337,10 @@ export function ToolCallCard({
               <span className={cn('shrink-0 rounded border px-1 py-0.5 font-mono text-[9px]', methodTone(method))}>
                 {method}
               </span>
+            ) : isExternal ? (
+              <span className="shrink-0 rounded border border-signal/30 bg-signal/10 px-1 py-0.5 font-mono text-[9px] text-signal">
+                SDK
+              </span>
             ) : null}
             <span className="truncate font-medium text-paper">{toolLabel(innerTool || call.name)}</span>
             {statusText ? <span className="shrink-0 text-mist-soft">· {statusText}</span> : null}
@@ -241,11 +349,12 @@ export function ToolCallCard({
           <div className="mt-0.5 flex min-w-0 items-center gap-2 overflow-hidden text-[11px] text-mist-soft">
             {call.status === 'running' ? (
               <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-signal">
-                <Loader2 size={11} className="animate-spin" /> 执行中
+                <Loader2 size={11} className="animate-spin" />
+                {call.progress?.message || '执行中'}
               </span>
             ) : call.status === 'waiting' ? (
-              <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-warn">
-                <Clock3 size={11} /> 等待审批
+              <span className={cn('inline-flex shrink-0 items-center gap-1 whitespace-nowrap', highRisk ? 'text-danger' : 'text-warn')}>
+                <Clock3 size={11} /> {highRisk ? '高危审批' : '等待审批'}
               </span>
             ) : call.status === 'error' ? (
               <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-danger">
@@ -270,7 +379,7 @@ export function ToolCallCard({
             <Compass size={12} />
             打开
           </Link>
-        ) : externalHref ? (
+        ) : externalHref && !artifacts.length ? (
           <a
             href={externalHref}
             target="_blank"
@@ -283,26 +392,56 @@ export function ToolCallCard({
         ) : null}
       </div>
 
+      {call.status === 'running' && call.progress ? (
+        <div className="border-t border-line/60 bg-ink/30 px-3 py-2">
+          <div className="flex items-center justify-between gap-2 text-[10px] text-mist">
+            <span className="truncate">{call.progress.message || '处理中…'}</span>
+            {progressPct !== null ? <span className="shrink-0 font-mono tabular-nums text-signal">{progressPct}%</span> : null}
+          </div>
+          <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-elevate">
+            <div
+              className="h-full rounded-full bg-signal transition-all duration-300"
+              style={{ width: `${progressPct !== null ? progressPct : 35}%` }}
+            />
+          </div>
+        </div>
+      ) : null}
+
       {approval ? (
         <div
           className={cn(
             'border-t px-3 py-2.5',
-            approvalPending ? 'border-warn/25 bg-warn/5' : 'border-line/60 bg-panel-2/40',
+            approvalPending && highRisk
+              ? 'border-danger/30 bg-danger/8'
+              : approvalPending
+                ? 'border-warn/25 bg-warn/5'
+                : 'border-line/60 bg-panel-2/40',
           )}
         >
           <div className="flex items-start gap-2">
-            <ShieldCheck size={14} className={cn('mt-0.5 shrink-0', approvalPending ? 'text-warn' : 'text-mist')} />
+            {highRisk ? (
+              <ShieldAlert size={14} className={cn('mt-0.5 shrink-0', approvalPending ? 'text-danger' : 'text-mist')} />
+            ) : (
+              <ShieldCheck size={14} className={cn('mt-0.5 shrink-0', approvalPending ? 'text-warn' : 'text-mist')} />
+            )}
             <div className="min-w-0 flex-1">
-              <div className="text-[11px] font-medium text-paper">
-                {approvalPending
-                  ? '这个操作需要你确认'
-                  : approval.status === 'executed'
-                    ? '操作已执行'
-                    : approval.status === 'rejected'
-                      ? '操作已拒绝'
-                      : approval.status === 'approved' || approval.status === 'pending'
-                        ? '正在执行操作'
-                        : '操作执行失败'}
+              <div className="flex items-center gap-2 text-[11px] font-medium text-paper">
+                <span>
+                  {approvalPending
+                    ? highRisk
+                      ? '高风险操作，请谨慎确认'
+                      : '这个操作需要你确认'
+                    : approval.status === 'executed'
+                      ? '操作已执行'
+                      : approval.status === 'rejected'
+                        ? '操作已拒绝'
+                        : approval.status === 'approved' || approval.status === 'pending'
+                          ? '正在执行操作'
+                          : '操作执行失败'}
+                </span>
+                {highRisk && approvalPending ? (
+                  <span className="rounded bg-danger/20 px-1.5 py-0.5 text-[9px] text-danger">高危</span>
+                ) : null}
               </div>
               {approval.reason ? (
                 <div className="mt-1 text-[11px] leading-5 text-mist">{approval.reason}</div>
@@ -316,7 +455,10 @@ export function ToolCallCard({
                 <div className="mt-2 flex items-center gap-2">
                   <button
                     type="button"
-                    className="inline-flex h-8 items-center gap-1.5 rounded-md bg-signal px-3 text-[11px] font-medium text-on-signal transition-all hover:brightness-110 active:scale-95"
+                    className={cn(
+                      'inline-flex h-8 items-center gap-1.5 rounded-md px-3 text-[11px] font-medium transition-all hover:brightness-110 active:scale-95',
+                      highRisk ? 'bg-danger text-white' : 'bg-signal text-on-signal',
+                    )}
                     onClick={() => onDecideApproval(approval.id, 'approve')}
                   >
                     <CheckCircle2 size={13} />
@@ -343,11 +485,11 @@ export function ToolCallCard({
         </div>
       ) : null}
 
-      {isSearch ? <SearchResults result={call.result} /> : null}
+      {isSearch ? <SearchResults result={call.result} isMcp={call.name === 'mcp_search'} /> : null}
 
       {isDescribe ? (
         <div className="border-t border-line/60 px-3 py-2 text-[11px] text-mist">
-          已读取 {Array.isArray(asRecord(call.result)?.items) ? (asRecord(call.result)?.items as unknown[]).length : 0} 个接口的参数定义。
+          已读取 {Array.isArray(asRecord(call.result)?.items) ? (asRecord(call.result)?.items as unknown[]).length : 0} 个定义。
         </div>
       ) : null}
 
@@ -356,6 +498,61 @@ export function ToolCallCard({
           {images.map((url) => (
             <a key={url} href={url} target="_blank" rel="noreferrer noopener" className="group/image relative block overflow-hidden rounded-lg border border-line bg-ink/60">
               <img src={url} alt="" loading="lazy" className="aspect-video w-full object-cover transition-transform duration-300 group-hover/image:scale-[1.02]" />
+            </a>
+          ))}
+        </div>
+      ) : null}
+
+      {audio.length ? (
+        <div className="space-y-1.5 border-t border-line/60 p-2">
+          {audio.map((item) => (
+            <div key={item.downloadUrl} className="rounded-lg border border-line/70 bg-ink/40 p-2">
+              <div className="mb-1 flex items-center gap-1.5 text-[11px] text-mist">
+                <FileAudio size={12} className="text-signal" />
+                <span className="truncate">{item.filename}</span>
+              </div>
+              <audio controls preload="metadata" src={item.downloadUrl} className="h-8 w-full">
+                <track kind="captions" />
+              </audio>
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      {video.length ? (
+        <div className="space-y-1.5 border-t border-line/60 p-2">
+          {video.map((item) => (
+            <div key={item.downloadUrl} className="overflow-hidden rounded-lg border border-line/70 bg-ink/40">
+              <video controls preload="metadata" src={item.downloadUrl} className="max-h-56 w-full bg-black">
+                <track kind="captions" />
+              </video>
+              <div className="flex items-center justify-between gap-2 px-2 py-1 text-[10px] text-mist">
+                <span className="inline-flex items-center gap-1 truncate">
+                  <FileVideo size={11} className="text-signal" /> {item.filename}
+                </span>
+                <a href={item.downloadUrl} target="_blank" rel="noreferrer noopener" className="shrink-0 text-signal hover:underline">
+                  下载
+                </a>
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      {artifacts.length ? (
+        <div className="space-y-1 border-t border-line/60 p-2">
+          {artifacts.map((item) => (
+            <a
+              key={item.downloadUrl}
+              href={item.downloadUrl}
+              target="_blank"
+              rel="noreferrer noopener"
+              className="flex items-center gap-2 rounded-lg border border-line/70 bg-panel-2/60 px-2.5 py-1.5 text-[11px] text-paper transition-colors hover:border-signal/40 hover:text-signal"
+            >
+              <FileText size={13} className="shrink-0 text-signal" />
+              <span className="min-w-0 flex-1 truncate">{item.filename}</span>
+              {item.sizeBytes ? <span className="shrink-0 text-[10px] text-mist-soft">{formatBytes(item.sizeBytes)}</span> : null}
+              <Download size={12} className="shrink-0 text-mist" />
             </a>
           ))}
         </div>

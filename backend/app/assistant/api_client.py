@@ -119,6 +119,7 @@ async def execute_api(
     path_params: dict[str, Any] | None = None,
     query: dict[str, Any] | None = None,
     body: Any = None,
+    multipart_file: tuple[str, str, str, bytes] | None = None,
     timeout_seconds: float = 60.0,
 ) -> dict[str, Any]:
     path, missing = _render_path(operation, path_params or {})
@@ -137,7 +138,18 @@ async def execute_api(
         "Accept": "application/json",
         **internal_audit_headers(),
     }
-    request_body = body if operation.method in {"POST", "PUT", "PATCH", "DELETE"} else None
+    request_body = None if multipart_file is not None else (body if operation.method in {"POST", "PUT", "PATCH", "DELETE"} else None)
+    form_data: dict[str, str] | None = None
+    files_payload: dict[str, tuple[str, bytes, str]] | None = None
+    if multipart_file is not None:
+        field_name, filename, content_type, raw_bytes = multipart_file
+        files_payload = {field_name: (filename, raw_bytes, content_type)}
+        if isinstance(body, dict):
+            form_data = {
+                str(k): (json.dumps(v, ensure_ascii=False) if isinstance(v, dict | list) else str(v))
+                for k, v in body.items()
+                if k != "attachment_id" and v is not None
+            }
     transport = httpx.ASGITransport(app=app)
     try:
         async with httpx.AsyncClient(
@@ -151,6 +163,8 @@ async def execute_api(
                 path,
                 params=params,
                 json=request_body,
+                data=form_data,
+                files=files_payload,
                 headers=headers,
             )
     except httpx.TimeoutException:

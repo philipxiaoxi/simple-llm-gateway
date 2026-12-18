@@ -972,6 +972,7 @@ export type AssistantApproval = {
   api_id: string
   summary: string
   reason: string
+  high_risk?: boolean
   path_params: Record<string, unknown>
   query: Record<string, unknown>
   body: unknown
@@ -985,6 +986,37 @@ export type AssistantApproval = {
     query: Record<string, unknown>
     body: unknown
   }
+}
+
+export type AssistantAttachment = {
+  id: string
+  conversation_id: string | null
+  filename: string
+  content_type: string
+  size_bytes: number
+  size_label: string
+  source: 'upload' | 'artifact' | 'tool' | string
+  is_image: boolean
+  download_url: string
+  expires_at: string | null
+  created_at: string | null
+}
+
+export type AssistantActiveRun = {
+  run_id: string
+  status: 'running' | 'done' | 'error' | 'cancelled' | string
+  stage: string
+  last_seq: number
+  started_at: number
+}
+
+export type AssistantModelPreset = {
+  id: string
+  label: string
+  account_id: number
+  account_name?: string
+  model: string
+  is_default?: boolean
 }
 
 export type AssistantToolCall = {
@@ -1005,6 +1037,7 @@ export type AssistantMessage = {
   content: string
   reasoning: string
   tool_calls: AssistantToolCall[]
+  attachments?: AssistantAttachment[]
   created_at: string | null
   prompt_tokens: number
   completion_tokens: number
@@ -1015,6 +1048,7 @@ export type AssistantConversationSummary = {
   id: string
   title: string
   message_count: number
+  running?: boolean
   created_at: string | null
   updated_at: string | null
 }
@@ -1024,9 +1058,24 @@ export type AssistantSuggestion = {
   prompt: string
 }
 
+export type AssistantContextStats = {
+  estimated_tokens: number
+  context_window: number
+  usage_ratio: number
+  has_summary: boolean
+  summary_until_message_id: number
+  compacted?: boolean
+}
+
 export type AssistantConversation = {
   id: string
   title: string
+  override_account_id?: number | null
+  override_model?: string
+  enabled_skills?: string[]
+  context?: AssistantContextStats | null
+  attachments?: AssistantAttachment[]
+  active_run?: AssistantActiveRun | null
   created_at: string | null
   updated_at: string | null
   messages: AssistantMessage[]
@@ -1044,6 +1093,11 @@ export type AssistantSettings = {
   max_tokens: number
   max_tool_rounds: number
   history_message_limit: number
+  allow_external_mcp?: boolean
+  external_mcp_allowlist?: string[]
+  allow_deepseek_web?: boolean
+  allow_deepseek_media?: boolean
+  model_presets?: AssistantModelPreset[]
   updated_at: string | null
 }
 
@@ -1051,6 +1105,7 @@ export type AssistantModelOption = {
   id: number
   name: string
   provider: string
+  source?: string
   status: string
   has_credential: boolean
   models: string[]
@@ -1064,6 +1119,7 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   assistantModels: () => request<{ items: AssistantModelOption[] }>('/api/admin/assistant/models'),
+  assistantPresets: () => request<{ items: AssistantModelPreset[] }>('/api/admin/assistant/presets'),
   assistantConversations: () =>
     request<{ items: AssistantConversationSummary[] }>('/api/admin/assistant/conversations'),
   assistantSuggestions: () =>
@@ -1075,8 +1131,54 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  updateAssistantConversation: (
+    id: string,
+    payload: {
+      title?: string
+      preset_id?: string
+      override_account_id?: number | null
+      override_model?: string
+      enabled_skills?: string[]
+    },
+  ) =>
+    request<{
+      id: string
+      title: string
+      override_account_id: number | null
+      override_model: string
+      enabled_skills?: string[]
+    }>(
+      `/api/admin/assistant/conversations/${id}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      },
+    ),
+  compactAssistantConversation: (id: string) =>
+    request<{
+      compacted: boolean
+      reason: string
+      compacted_messages: number
+      context: AssistantContextStats
+    }>(`/api/admin/assistant/conversations/${id}/compact`, { method: 'POST' }),
   deleteAssistantConversation: (id: string) =>
     request<void>(`/api/admin/assistant/conversations/${id}`, { method: 'DELETE' }),
+  cancelAssistantRun: (id: string) =>
+    request<{ conversation_id: string; cancelled: boolean }>(
+      `/api/admin/assistant/conversations/${id}/cancel`,
+      { method: 'POST' },
+    ),
+  uploadAssistantAttachment: async (file: File, conversationId?: string | null) => {
+    const form = new FormData()
+    form.append('file', file)
+    if (conversationId) form.append('conversation_id', conversationId)
+    return request<AssistantAttachment>('/api/admin/assistant/attachments', {
+      method: 'POST',
+      body: form,
+    })
+  },
+  deleteAssistantAttachment: (id: string) =>
+    request<void>(`/api/admin/assistant/attachments/${id}`, { method: 'DELETE' }),
   login: (username: string, password: string) =>
     request<{ token: string; username: string; home_path?: string | null }>('/api/admin/login', {
       method: 'POST',
@@ -1623,6 +1725,11 @@ export const api = {
   externalMcpHeartbeats: (id: string, period: '1h' | '24h') => request<ExternalMcpHeartbeatHistory>(`/api/admin/mcp/external-services/${id}/heartbeats?period=${period}`),
   externalMcpCreate: (name: string) => request<{ id: string; name: string }>('/api/admin/mcp/external-services', { method: 'POST', body: JSON.stringify({ name }) }),
   externalMcpRename: (id: string, name: string) => request(`/api/admin/mcp/external-services/${id}`, { method: 'PATCH', body: JSON.stringify({ name }) }),
+  externalMcpSetAssistant: (id: string, allow_assistant: boolean) =>
+    request<{ id: string; name: string; allow_assistant: boolean }>(`/api/admin/mcp/external-services/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ allow_assistant }),
+    }),
   externalMcpDelete: (id: string) => request(`/api/admin/mcp/external-services/${id}`, { method: 'DELETE' }),
   externalMcpRemove: (id: string) => request(`/api/admin/mcp/external-services/${id}/registration`, { method: 'DELETE' }),
   externalMcpApprove: (id: string, revision: string) => request(`/api/admin/mcp/external-services/${id}/manifest/approve`, { method: 'POST', body: JSON.stringify({ revision }) }),
@@ -2556,6 +2663,7 @@ export type ExternalMcpService = {
   name: string
   online: boolean
   online_instances: number
+  allow_assistant?: boolean
   last_seen_at: string | null
   version: string | null
   pending_revision: string | null

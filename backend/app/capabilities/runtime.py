@@ -64,8 +64,6 @@ async def invoke_capability(
     body = payload or {}
     try:
         if is_external:
-            if system:
-                raise CapabilityError("外部工具未向内置助手开放", 403, "permission_error")
             # The authorization read transaction must not hold a connection while the worker runs.
             db.commit()
             result = await external_mcp.invoke(
