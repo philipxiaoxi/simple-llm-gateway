@@ -260,9 +260,9 @@ export function AssistantSettingsDialog({
           {sandboxStatus ? (
             !sandboxStatus.configured ? (
               <div className="rounded-lg border border-warn/30 bg-warn/10 px-2.5 py-2 text-[11px] leading-5 text-warn">
-                服务端未配置 <code className="font-mono">SANDBOX_DOCKER_URL</code>。部署时叠加仓库内的{' '}
-                <code className="font-mono">docker-compose.sandbox.yml</code> 并构建{' '}
-                <code className="font-mono">Dockerfile.sandbox</code> 即可启用。
+                服务端未配置 <code className="font-mono">SANDBOX_DOCKER_URL</code>。在服务器运行{' '}
+                <code className="font-mono">docker compose -f docker-compose.yml -f docker-compose.sandbox.yml up -d --build</code>{' '}
+                即可自动构建镜像并启用。
               </div>
             ) : sandboxStatus.reachable && sandboxStatus.image_ready !== false ? (
               <div className="flex flex-wrap items-center gap-2 rounded-lg border border-ok/30 bg-ok/10 px-2.5 py-1.5 text-[11px] text-ok">

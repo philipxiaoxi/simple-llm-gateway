@@ -1,13 +1,21 @@
-# AI 助手内置 Docker 会话沙箱编排叠加文件
+# AI 助手内置 Docker 会话沙箱编排叠加文件（一键构建 + 启动）
 #
-# 使用方式（与 docker-compose.yml 叠加，无需修改原文件）：
-#   1. 首次构建沙箱基础镜像：
-#      docker build -f Dockerfile.sandbox -t xapi-sandbox:latest .
-#   2. 叠加启动（或在 .env 中添加 COMPOSE_FILE=docker-compose.yml:docker-compose.sandbox.yml）：
-#      docker compose -f docker-compose.yml -f docker-compose.sandbox.yml up -d --build
-#   3. 进入管理端「站点助手 -> 设置」检查沙箱状态并开启「启用沙箱终端」。
+# 一条命令即可完成沙箱镜像构建与服务启动（无需单独执行 docker build，无需改动原 docker-compose.yml）：
+#   docker compose -f docker-compose.yml -f docker-compose.sandbox.yml up -d --build
+#
+# 可选：在 .env 中添加一行，以后日常直接运行 `docker compose up -d --build` 即可：
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.sandbox.yml
 
 services:
+  # 仅负责自动构建并标记沙箱基础镜像，构建完成后立即退出（占 0 内存 / 0 CPU）
+  sandbox-image:
+    build:
+      context: .
+      dockerfile: Dockerfile.sandbox
+    image: ${SANDBOX_IMAGE:-xapi-sandbox:latest}
+    command: ["true"]
+    restart: "no"
+
   docker-proxy:
     image: tecnativa/docker-socket-proxy:latest
     restart: unless-stopped

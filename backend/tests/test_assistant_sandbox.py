@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import io
 import json
 import struct
@@ -19,6 +20,7 @@ from app.assistant.sandbox import (
     SandboxError,
     SandboxManager,
     _extract_single_file_from_tar,
+    _IncrementalDockerDemuxer,
     demux_docker_stream,
     normalize_sandbox_path,
 )
@@ -50,16 +52,44 @@ def _make_tar_with_file(name: str, data: bytes) -> bytes:
 
 
 class FakeDockerEngine:
-    """内存模拟 Docker Engine REST API，验证沙箱的容器配置、Archive 同步、Exec 与清理。"""
+    """高保真内存模拟 Docker Engine REST API。
+
+    关键约束（对齐真实 Docker Daemon 行为）：
+    - 当容器启用 ReadonlyRootfs=True 时，PUT /containers/{id}/archive 直接返回 403 marked read-only；
+    - /workspace 挂在 tmpfs 上时，GET /containers/{id}/archive 同样无法访问，直接返回 404；
+    - 校验 exec-based 工作区初始化、内联/分块 tar 同步与二进制流导出。
+    """
 
     def __init__(self, *, image_exists: bool = True) -> None:
         self.image_exists = image_exists
         self.containers: dict[str, dict[str, Any]] = {}
-        self.uploaded_archives: dict[str, list[dict[str, bytes]]] = {}
-        self.exportable_files: dict[str, bytes] = {}
+        self.workspace_files: dict[str, dict[str, bytes]] = {}
+        self.workspace_symlinks: dict[str, set[str]] = {}
+        self.workspace_tmp: dict[str, dict[str, bytearray]] = {}
         self.execs: dict[str, dict[str, Any]] = {}
         self.deleted_ids: list[str] = []
         self._seq = 0
+
+    def _decode_env_b64(self, env_list: list[str]) -> bytes:
+        env_map: dict[str, str] = {}
+        for item in env_list:
+            k, _, v = item.partition("=")
+            env_map[k] = v
+        parts: list[str] = []
+        idx = 0
+        while f"XAPI_B64_{idx}" in env_map:
+            parts.append(env_map[f"XAPI_B64_{idx}"])
+            idx += 1
+        return base64.b64decode("".join(parts))
+
+    def _extract_tgz_into_workspace(self, cid: str, raw_tgz: bytes) -> None:
+        with tarfile.open(fileobj=io.BytesIO(raw_tgz), mode="r:gz") as tf:
+            for member in tf.getmembers():
+                if member.isfile():
+                    fobj = tf.extractfile(member)
+                    if fobj is not None:
+                        rel = member.name.lstrip("/")
+                        self.workspace_files.setdefault(cid, {})[f"/workspace/{rel}"] = fobj.read()
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         parsed = urlparse(str(request.url))
@@ -90,7 +120,9 @@ class FakeDockerEngine:
                 "body": body,
                 "running": False,
             }
-            self.uploaded_archives[cid] = []
+            self.workspace_files[cid] = {}
+            self.workspace_symlinks[cid] = set()
+            self.workspace_tmp[cid] = {}
             return httpx.Response(201, json={"Id": cid})
         if method == "POST" and path.startswith("/containers/") and path.endswith("/start"):
             cid = path.split("/")[2]
@@ -110,23 +142,11 @@ class FakeDockerEngine:
             self.deleted_ids.append(cid)
             return httpx.Response(204)
         if method == "PUT" and path.startswith("/containers/") and path.endswith("/archive"):
-            cid = path.split("/")[2]
-            extracted: dict[str, bytes] = {}
-            with tarfile.open(fileobj=io.BytesIO(request.content), mode="r:*") as tf:
-                for member in tf.getmembers():
-                    if member.isfile():
-                        fobj = tf.extractfile(member)
-                        if fobj is not None:
-                            extracted[member.name] = fobj.read()
-            self.uploaded_archives.setdefault(cid, []).append(extracted)
-            return httpx.Response(200)
+            # 模拟真实 Docker Engine：ReadonlyRootfs=True 直接拒绝 PUT /archive！
+            return httpx.Response(403, json={"message": "marked read-only"})
         if method == "GET" and path.startswith("/containers/") and path.endswith("/archive"):
-            target_path = (qs.get("path") or [""])[0]
-            if target_path not in self.exportable_files:
-                return httpx.Response(404, json={"message": "Could not find the file"})
-            raw = self.exportable_files[target_path]
-            fname = target_path.rsplit("/", 1)[-1]
-            return httpx.Response(200, content=_make_tar_with_file(fname, raw))
+            # 模拟真实 Docker Engine：tmpfs 内容对宿主机 GET /archive 不可见！
+            return httpx.Response(404, json={"message": "Could not find the file in container rootfs"})
         if method == "POST" and path.startswith("/containers/") and path.endswith("/exec"):
             cid = path.split("/")[2]
             body = json.loads(request.content.decode("utf-8"))
@@ -137,7 +157,60 @@ class FakeDockerEngine:
         if method == "POST" and path.startswith("/exec/") and path.endswith("/start"):
             exec_id = path.split("/")[2]
             meta = self.execs[exec_id]
+            cid = meta["cid"]
             cmd_list = meta["body"].get("Cmd") or []
+            env_list = meta["body"].get("Env") or []
+
+            # 1. 工作区目录初始化命令
+            if cmd_list[:2] == ["/bin/sh", "-c"] and "mkdir -p /workspace/inputs" in cmd_list[2]:
+                meta["exit_code"] = 0
+                return httpx.Response(200, content=b"")
+
+            # 2. Python 同步 / 导出脚本
+            if cmd_list[:2] == ["python3", "-c"] and len(cmd_list) >= 3:
+                script = cmd_list[2]
+                if "tarfile.open(fileobj=io.BytesIO(raw)" in script:
+                    self._extract_tgz_into_workspace(cid, self._decode_env_b64(env_list))
+                    meta["exit_code"] = 0
+                    return httpx.Response(200, content=b"")
+                if "target, mode = sys.argv[1], sys.argv[2]" in script:
+                    target, mode = cmd_list[3], cmd_list[4]
+                    chunk = self._decode_env_b64(env_list)
+                    if mode == "wb":
+                        self.workspace_tmp[cid][target] = bytearray(chunk)
+                    else:
+                        self.workspace_tmp[cid].setdefault(target, bytearray()).extend(chunk)
+                    meta["exit_code"] = 0
+                    return httpx.Response(200, content=b"")
+                if "archive_path = sys.argv[1]" in script:
+                    archive_path = cmd_list[3]
+                    raw_tgz = bytes(self.workspace_tmp[cid].pop(archive_path, bytearray()))
+                    self._extract_tgz_into_workspace(cid, raw_tgz)
+                    meta["exit_code"] = 0
+                    return httpx.Response(200, content=b"")
+                if "ERR:NOT_FOUND" in script and len(cmd_list) >= 5:
+                    target_path = cmd_list[3]
+                    lim = int(cmd_list[4])
+                    if target_path in self.workspace_symlinks.get(cid, set()):
+                        meta["exit_code"] = 3
+                        return httpx.Response(200, content=_docker_frame(2, b"ERR:SYMLINK"))
+                    raw = self.workspace_files.get(cid, {}).get(target_path)
+                    if raw is None:
+                        meta["exit_code"] = 2
+                        return httpx.Response(200, content=_docker_frame(2, b"ERR:NOT_FOUND"))
+                    if len(raw) == 0:
+                        meta["exit_code"] = 6
+                        return httpx.Response(200, content=_docker_frame(2, b"ERR:EMPTY"))
+                    if len(raw) > lim:
+                        meta["exit_code"] = 7
+                        return httpx.Response(200, content=_docker_frame(2, f"ERR:TOO_LARGE:{len(raw)}".encode()))
+                    meta["exit_code"] = 0
+                    # 分多个帧返回，顺带验证流式解包器
+                    mid = max(1, len(raw) // 2)
+                    stream = _docker_frame(1, raw[:mid]) + _docker_frame(1, raw[mid:])
+                    return httpx.Response(200, content=stream)
+
+            # 3. 普通用户命令
             cmd_str = cmd_list[-1] if cmd_list else ""
             if "fail_cmd" in cmd_str:
                 meta["exit_code"] = 2
@@ -213,6 +286,14 @@ def test_sandbox_path_demux_and_tar_extract_guards() -> None:
     assert out == "hello world"
     assert err == "err!"
     assert trunc is False
+
+    # 验证流式解包器在任意字节切片边界上都准确无误
+    inc = _IncrementalDockerDemuxer(max_stdout_bytes=1024, max_stderr_bytes=1024)
+    for i in range(0, len(stream), 3):
+        inc.feed(stream[i : i + 3])
+    assert bytes(inc.stdout) == b"hello world"
+    assert bytes(inc.stderr) == b"err!"
+    assert inc.truncated is False
 
     # 常规文件提取正常
     tar_ok = _make_tar_with_file("result.txt", b"ok-data")
@@ -297,9 +378,7 @@ def test_sandbox_end_to_end_with_mocked_docker_api(
         data={"conversation_id": conv_id},
     )
     assert upload.status_code == 201
-    att_id = upload.json()["id"]
 
-    # 上传两个 Skill
     def _upload_skill(slug: str, body: str) -> str:
         md = f"---\nname: {slug}\ndescription: test\n---\n\n{body}\n".encode()
         resp = client.post(
@@ -314,7 +393,7 @@ def test_sandbox_end_to_end_with_mocked_docker_api(
     allowed_slug = _upload_skill("allowed-skill", "USE THIS")
     secret_slug = _upload_skill("secret-skill", "DO NOT EXPOSE")
 
-    # 4. 执行 sandbox_exec（只传入 allowed_slug）
+    # 4. 执行 sandbox_exec（只传入 allowed_slug）—— 全程不碰 PUT /archive，ReadonlyRootfs=True 一次通过
     exec_out = asyncio.run(
         execute_tool(
             app=app,
@@ -328,12 +407,12 @@ def test_sandbox_end_to_end_with_mocked_docker_api(
             allowed_skill_slugs={allowed_slug},
         )
     )
-    assert exec_out["ok"] is True
+    assert exec_out["ok"] is True, exec_out
     assert exec_out["result"]["exit_code"] == 0
     assert "ran:ls -la /workspace/inputs" in exec_out["result"]["stdout"]
     assert "warn:ok" in exec_out["result"]["stderr"]
 
-    # 校验容器强隔离配置
+    # 校验容器强隔离配置（且 WorkingDir 为 /workspace 挂载点本身）
     assert len(fake_docker.containers) == 1
     cid, cinfo = next(iter(fake_docker.containers.items()))
     host_cfg = cinfo["body"]["HostConfig"]
@@ -343,17 +422,43 @@ def test_sandbox_end_to_end_with_mocked_docker_api(
     assert "no-new-privileges:true" in host_cfg["SecurityOpt"]
     assert host_cfg["NetworkMode"] == "none"
     assert cinfo["body"]["User"] == "1000:1000"
+    assert cinfo["body"]["WorkingDir"] == "/workspace"
     assert cinfo["body"]["Labels"][SANDBOX_LABEL_KEY] == SANDBOX_LABEL_VALUE
     assert "Binds" not in host_cfg
 
-    # 校验 Archive 同步：附件同步了，allowed_slug 同步了，secret_slug 未泄露！
-    all_synced_paths: set[str] = set()
-    for batch in fake_docker.uploaded_archives[cid]:
-        all_synced_paths.update(batch.keys())
-    assert "inputs/voice.mp3" in all_synced_paths
-    assert "inputs/_manifest.json" in all_synced_paths
-    assert f"skills/{allowed_slug}/SKILL.md" in all_synced_paths
-    assert not any(secret_slug in p for p in all_synced_paths)
+    # 校验容器内工作区文件：附件同步了，allowed_slug 同步了，secret_slug 未泄露！
+    synced_files = fake_docker.workspace_files[cid]
+    assert synced_files["/workspace/inputs/voice.mp3"] == b"FAKE-MP3-DATA"
+    assert "/workspace/inputs/_manifest.json" in synced_files
+    assert f"/workspace/skills/{allowed_slug}/SKILL.md" in synced_files
+    assert not any(secret_slug in p for p in synced_files)
+
+    # 4b. 验证大文件分块同步路径（强制缩小批次上限以触发分块写入 + 解压）
+    monkeypatch.setattr(sandbox_mod, "_ENV_CHUNK_CHARS", 128)
+    monkeypatch.setattr(sandbox_mod, "_ENV_CHUNKS_PER_EXEC", 2)
+    big_payload = bytes(range(256)) * 16  # 4 KiB 不可压缩数据
+    big_up = client.post(
+        "/api/admin/assistant/attachments",
+        headers=auth_headers,
+        files={"file": ("big.bin", big_payload, "application/octet-stream")},
+        data={"conversation_id": conv_id},
+    )
+    assert big_up.status_code == 201
+    big_exec = asyncio.run(
+        execute_tool(
+            app=app,
+            token="unused",
+            permissions={"*"},
+            admin_id=1,
+            conversation_id=conv_id,
+            tool_call_id="call_sbx_big",
+            name="sandbox_exec",
+            arguments={"command": "ls -la /workspace/inputs/big.bin"},
+            allowed_skill_slugs={allowed_slug},
+        )
+    )
+    assert big_exec["ok"] is True, big_exec
+    assert fake_docker.workspace_files[cid]["/workspace/inputs/big.bin"] == big_payload
 
     # 5. 非零退出码时保留 stdout/stderr 给模型排查
     fail_out = asyncio.run(
@@ -372,9 +477,26 @@ def test_sandbox_end_to_end_with_mocked_docker_api(
     assert fail_out["result"]["exit_code"] == 2
     assert "boom error" in fail_out["result"]["stderr"]
 
-    # 6. sandbox_export 导出容器产出为会话附件，可下载
+    # 6. sandbox_export 通过 exec 流式导出容器内 tmpfs 产出为会话附件，并拦截符号链接
     wav_bytes = _make_wav_bytes()
-    fake_docker.exportable_files["/workspace/outputs/speech.wav"] = wav_bytes
+    fake_docker.workspace_files[cid]["/workspace/outputs/speech.wav"] = wav_bytes
+    fake_docker.workspace_symlinks[cid].add("/workspace/outputs/evil_link")
+
+    sym_out = asyncio.run(
+        execute_tool(
+            app=app,
+            token="unused",
+            permissions={"*"},
+            admin_id=1,
+            conversation_id=conv_id,
+            tool_call_id="call_sbx_sym",
+            name="sandbox_export",
+            arguments={"path": "/workspace/outputs/evil_link"},
+        )
+    )
+    assert sym_out["ok"] is False
+    assert "符号链接" in sym_out["error"]
+
     exp_out = asyncio.run(
         execute_tool(
             app=app,
@@ -387,7 +509,7 @@ def test_sandbox_end_to_end_with_mocked_docker_api(
             arguments={"path": "/workspace/outputs/speech.wav"},
         )
     )
-    assert exp_out["ok"] is True
+    assert exp_out["ok"] is True, exp_out
     exported_att_id = exp_out["result"]["attachment_id"]
     dl = client.get(f"/api/admin/assistant/attachments/{exported_att_id}", headers=auth_headers)
     assert dl.status_code == 200
@@ -457,7 +579,6 @@ def test_sandbox_end_to_end_with_mocked_docker_api(
     assert reset_resp.json()["was_running"] is True
     assert cid in fake_docker.deleted_ids
 
-    # 模拟残留孤儿容器并验证 cleanup_orphans
     fake_docker.containers["orphan_1"] = {
         "name": "xapi-sbx-orphan",
         "body": {"Labels": {SANDBOX_LABEL_KEY: SANDBOX_LABEL_VALUE}},

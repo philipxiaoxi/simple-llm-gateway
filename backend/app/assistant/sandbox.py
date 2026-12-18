@@ -3,9 +3,10 @@
 设计要点：
 1. 纯 httpx 直连 Docker Engine REST API（支持 http://docker-proxy:2375 与 unix:///var/run/docker.sock），
    零额外第三方依赖、无需在 gateway 容器内安装 docker CLI；
-2. 零宿主机目录挂载（无宿主机路径映射错位风险）：通过 Docker Archive API
-   （PUT / GET /containers/{id}/archive）按需同步会话附件与用户显式披露的 Skills，
-   以及把沙箱产出的文件导出为 AssistantAttachment；
+2. 零宿主机目录挂载 + 100% 兼容 ReadonlyRootfs + tmpfs：
+   Docker Engine 的 PUT/GET /containers/{id}/archive 会被 ReadonlyRootfs 拒绝且无法读写 tmpfs，
+   因此工作区初始化、附件/Skills 同步与文件导出全部在容器挂载命名空间内通过标准 Docker Exec API
+   完成（仅写 /workspace tmpfs，根文件系统全程保持只读）；
 3. 强隔离与资源配额：ReadonlyRootfs、非 root UID 1000、CapDrop ALL、no-new-privileges、
    纯内存 tmpfs（/workspace + /tmp）、默认断网（NetworkMode: none）、内存/CPU/PID/超时上限、
    AutoRemove 与启动孤儿容器清理。
@@ -14,6 +15,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import io
 import json
@@ -54,6 +56,128 @@ SANDBOX_DEFAULT_WORKDIR = "/workspace/work"
 MAX_CAPTURED_STREAM_BYTES = 192 * 1024  # 192 KiB per stream
 MAX_SYNC_ATTACHMENT_BYTES = 100 * 1024 * 1024  # 100 MiB per synced input file
 MAX_SYNC_SKILL_BYTES = 10 * 1024 * 1024  # 10 MiB total per skill sync
+# Linux 单个环境变量硬上限 MAX_ARG_STRLEN = 128 KiB，总 ARG_MAX 通常 2 MiB；
+# 每条环境变量 60 KiB × 每次最多 8 条 = 480 KiB base64，在所有内核栈配置下都绝对安全。
+_ENV_CHUNK_CHARS = 60 * 1024
+_ENV_CHUNKS_PER_EXEC = 8
+
+_EXTRACT_INLINE_PY = """
+import base64, io, os, posixpath, sys, tarfile
+parts = []
+i = 0
+while True:
+    val = os.environ.get(f"XAPI_B64_{i}")
+    if val is None:
+        break
+    parts.append(val)
+    i += 1
+raw = base64.b64decode("".join(parts))
+root = "/workspace"
+with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as tf:
+    for m in tf.getmembers():
+        rel = posixpath.normpath(m.name.lstrip("/"))
+        if not rel or rel == "." or rel.startswith("..") or "/../" in rel:
+            continue
+        dest = posixpath.join(root, rel)
+        if m.isdir():
+            os.makedirs(dest, exist_ok=True)
+        elif m.isfile():
+            os.makedirs(posixpath.dirname(dest), exist_ok=True)
+            if os.path.exists(dest):
+                try:
+                    os.chmod(dest, 0o644)
+                except OSError:
+                    pass
+            src = tf.extractfile(m)
+            if src is not None:
+                with open(dest, "wb") as out:
+                    out.write(src.read())
+                try:
+                    os.chmod(dest, m.mode & 0o777)
+                except OSError:
+                    pass
+""".strip()
+
+_APPEND_CHUNK_PY = """
+import base64, os, sys
+target, mode = sys.argv[1], sys.argv[2]
+parts = []
+i = 0
+while True:
+    val = os.environ.get(f"XAPI_B64_{i}")
+    if val is None:
+        break
+    parts.append(val)
+    i += 1
+with open(target, mode) as out:
+    out.write(base64.b64decode("".join(parts)))
+""".strip()
+
+_EXTRACT_FILE_PY = """
+import os, posixpath, sys, tarfile
+archive_path = sys.argv[1]
+root = "/workspace"
+try:
+    with tarfile.open(archive_path, mode="r:gz") as tf:
+        for m in tf.getmembers():
+            rel = posixpath.normpath(m.name.lstrip("/"))
+            if not rel or rel == "." or rel.startswith("..") or "/../" in rel:
+                continue
+            dest = posixpath.join(root, rel)
+            if m.isdir():
+                os.makedirs(dest, exist_ok=True)
+            elif m.isfile():
+                os.makedirs(posixpath.dirname(dest), exist_ok=True)
+                if os.path.exists(dest):
+                    try:
+                        os.chmod(dest, 0o644)
+                    except OSError:
+                        pass
+                src = tf.extractfile(m)
+                if src is not None:
+                    with open(dest, "wb") as out:
+                        out.write(src.read())
+                    try:
+                        os.chmod(dest, m.mode & 0o777)
+                    except OSError:
+                        pass
+finally:
+    try:
+        os.unlink(archive_path)
+    except OSError:
+        pass
+""".strip()
+
+_EXPORT_FILE_PY = """
+import os, sys
+p = sys.argv[1]
+lim = int(sys.argv[2])
+if not os.path.lexists(p):
+    sys.stderr.write("ERR:NOT_FOUND")
+    sys.exit(2)
+if os.path.islink(p):
+    sys.stderr.write("ERR:SYMLINK")
+    sys.exit(3)
+if os.path.isdir(p):
+    sys.stderr.write("ERR:IS_DIR")
+    sys.exit(4)
+if not os.path.isfile(p):
+    sys.stderr.write("ERR:NOT_FILE")
+    sys.exit(5)
+sz = os.path.getsize(p)
+if sz <= 0:
+    sys.stderr.write("ERR:EMPTY")
+    sys.exit(6)
+if sz > lim:
+    sys.stderr.write(f"ERR:TOO_LARGE:{sz}")
+    sys.exit(7)
+with open(p, "rb") as f:
+    while True:
+        chunk = f.read(65536)
+        if not chunk:
+            break
+        sys.stdout.buffer.write(chunk)
+""".strip()
 
 ProgressCallback = Callable[[dict[str, Any]], Awaitable[None]]
 
@@ -88,10 +212,15 @@ def normalize_sandbox_path(raw: str, *, default: str = SANDBOX_DEFAULT_WORKDIR) 
     raise SandboxError(f"路径必须位于 {SANDBOX_WORKSPACE} 目录内：{raw}")
 
 
-def demux_docker_stream(data: bytes, *, max_bytes: int = MAX_CAPTURED_STREAM_BYTES) -> tuple[str, str, bool]:
-    """解析 Docker non-TTY multiplexed stream，分离 stdout 与 stderr。"""
+def demux_docker_stream_bytes(
+    data: bytes,
+    *,
+    max_stdout_bytes: int = MAX_CAPTURED_STREAM_BYTES,
+    max_stderr_bytes: int = MAX_CAPTURED_STREAM_BYTES,
+) -> tuple[bytes, bytes, bool]:
+    """解析 Docker non-TTY multiplexed stream，分离原始 stdout/stderr 字节。"""
     if not data:
-        return "", "", False
+        return b"", b"", False
     stdout_buf = bytearray()
     stderr_buf = bytearray()
     truncated = False
@@ -104,9 +233,7 @@ def demux_docker_stream(data: bytes, *, max_bytes: int = MAX_CAPTURED_STREAM_BYT
         pad = data[pos + 1 : pos + 4]
         if stream_type not in (0, 1, 2) or pad != b"\x00\x00\x00":
             if not parsed_any:
-                # 兜底：部分代理/模拟端点可能返回裸流
-                clipped = data[:max_bytes]
-                return clipped.decode("utf-8", errors="replace"), "", len(data) > max_bytes
+                return data[:max_stdout_bytes], b"", len(data) > max_stdout_bytes
             break
         frame_len = struct.unpack(">I", data[pos + 4 : pos + 8])[0]
         pos += 8
@@ -118,8 +245,13 @@ def demux_docker_stream(data: bytes, *, max_bytes: int = MAX_CAPTURED_STREAM_BYT
         pos = frame_end
         parsed_any = True
 
-        target = stderr_buf if stream_type == 2 else stdout_buf
-        remaining = max_bytes - len(target)
+        if stream_type == 2:
+            target = stderr_buf
+            limit = max_stderr_bytes
+        else:
+            target = stdout_buf
+            limit = max_stdout_bytes
+        remaining = limit - len(target)
         if remaining > 0:
             target.extend(chunk[:remaining])
             if len(chunk) > remaining:
@@ -127,9 +259,17 @@ def demux_docker_stream(data: bytes, *, max_bytes: int = MAX_CAPTURED_STREAM_BYT
         else:
             truncated = True
 
+    return bytes(stdout_buf), bytes(stderr_buf), truncated
+
+
+def demux_docker_stream(data: bytes, *, max_bytes: int = MAX_CAPTURED_STREAM_BYTES) -> tuple[str, str, bool]:
+    """解析 Docker non-TTY multiplexed stream，分离 stdout 与 stderr 文本。"""
+    out_b, err_b, truncated = demux_docker_stream_bytes(
+        data, max_stdout_bytes=max_bytes, max_stderr_bytes=max_bytes
+    )
     return (
-        stdout_buf.decode("utf-8", errors="replace"),
-        stderr_buf.decode("utf-8", errors="replace"),
+        out_b.decode("utf-8", errors="replace"),
+        err_b.decode("utf-8", errors="replace"),
         truncated,
     )
 
@@ -166,27 +306,13 @@ def _extract_docker_error(response: httpx.Response) -> str:
     return text[:300] or f"HTTP {response.status_code}"
 
 
-def _build_workspace_init_tar() -> bytes:
-    """生成初始化 /workspace/{inputs,outputs,skills,work} 的最小 tar 包。"""
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w") as tf:
-        for sub in ("inputs", "outputs", "skills", "work"):
-            info = tarfile.TarInfo(name=sub)
-            info.type = tarfile.DIRTYPE
-            info.mode = 0o755
-            info.uid = 1000
-            info.gid = 1000
-            info.mtime = int(time.time())
-            tf.addfile(info)
-    return buf.getvalue()
-
-
-def _build_files_tar(entries: list[tuple[str, bytes, int]]) -> bytes:
-    """将 [(arcname, data, mode), ...] 打包为非压缩 tar 字节流，供 Docker Archive API 上传。"""
+def _build_files_tar(entries: list[tuple[str, bytes, int]], *, compressed: bool = True) -> bytes:
+    """将 [(arcname, data, mode), ...] 打包为 tar(.gz) 字节流，供容器内安全解压。"""
     buf = io.BytesIO()
     now = int(time.time())
     seen_dirs: set[str] = set()
-    with tarfile.open(fileobj=buf, mode="w") as tf:
+    open_kwargs: dict[str, Any] = {"fileobj": buf, "mode": "w:gz", "compresslevel": 1} if compressed else {"fileobj": buf, "mode": "w"}
+    with tarfile.open(**open_kwargs) as tf:
         for arcname, raw, mode in entries:
             clean = arcname.lstrip("/")
             parts = clean.split("/")
@@ -213,7 +339,7 @@ def _build_files_tar(entries: list[tuple[str, bytes, int]]) -> bytes:
 
 
 def _extract_single_file_from_tar(tar_bytes: bytes, *, max_bytes: int) -> tuple[str, bytes]:
-    """从 Docker GET /archive 返回的 tar 中提取单个常规文件，拒绝目录与符号链接。"""
+    """从 tar 中提取单个常规文件，拒绝目录与符号链接（供离线工具与单测复用）。"""
     try:
         with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:*") as tf:
             members = tf.getmembers()
@@ -245,6 +371,72 @@ def _extract_single_file_from_tar(tar_bytes: bytes, *, max_bytes: int) -> tuple[
         raise
     except (tarfile.TarError, OSError, EOFError) as error:
         raise SandboxError(f"解析导出文件失败：{error}") from error
+
+
+class _IncrementalDockerDemuxer:
+    """流式解析 Docker non-TTY multiplexed frames，避免大文件导出时双倍缓冲。"""
+
+    def __init__(self, *, max_stdout_bytes: int, max_stderr_bytes: int) -> None:
+        self._max_stdout = max_stdout_bytes
+        self._max_stderr = max_stderr_bytes
+        self.stdout = bytearray()
+        self.stderr = bytearray()
+        self.truncated = False
+        self._pending = bytearray()
+        self._in_frame_type: int | None = None
+        self._in_frame_remaining = 0
+        self._parsed_any = False
+        self._raw_fallback = False
+
+    def _append(self, stream_type: int, data: bytes | memoryview) -> None:
+        if stream_type == 2:
+            target = self.stderr
+            limit = self._max_stderr
+        else:
+            target = self.stdout
+            limit = self._max_stdout
+        remaining = limit - len(target)
+        if remaining > 0:
+            target.extend(data[:remaining])
+            if len(data) > remaining:
+                self.truncated = True
+        else:
+            self.truncated = True
+
+    def feed(self, chunk: bytes) -> None:
+        if not chunk:
+            return
+        if self._raw_fallback:
+            self._append(1, chunk)
+            return
+        self._pending.extend(chunk)
+        pos = 0
+        total = len(self._pending)
+        while pos < total:
+            if self._in_frame_remaining > 0:
+                take = min(self._in_frame_remaining, total - pos)
+                self._append(self._in_frame_type or 1, self._pending[pos : pos + take])
+                pos += take
+                self._in_frame_remaining -= take
+                continue
+            if total - pos < 8:
+                break
+            stream_type = self._pending[pos]
+            if stream_type not in (0, 1, 2) or self._pending[pos + 1 : pos + 4] != b"\x00\x00\x00":
+                if not self._parsed_any:
+                    self._raw_fallback = True
+                    self._append(1, self._pending[pos:])
+                    pos = total
+                else:
+                    pos = total
+                break
+            frame_len = struct.unpack(">I", self._pending[pos + 4 : pos + 8])[0]
+            pos += 8
+            self._parsed_any = True
+            self._in_frame_type = stream_type
+            self._in_frame_remaining = frame_len
+        if pos:
+            del self._pending[:pos]
 
 
 class SandboxManager:
@@ -310,7 +502,8 @@ class SandboxManager:
                 elif img.status_code == 404:
                     base["image_ready"] = False
                     base["error"] = (
-                        f"沙箱镜像 {image} 尚未构建，请在服务器执行：docker build -f Dockerfile.sandbox -t {image} ."
+                        f"沙箱镜像 {image} 尚未构建，请在服务器执行："
+                        "docker compose -f docker-compose.yml -f docker-compose.sandbox.yml up -d --build"
                     )
                 else:
                     base["image_ready"] = None
@@ -351,11 +544,17 @@ class SandboxManager:
         safe_conv = "".join(ch for ch in conversation_id.lower() if ch.isalnum())[:12] or "conv"
         container_name = f"xapi-sbx-{safe_conv}-{secrets.token_hex(3)}"
 
+        # 注意：WorkingDir 必须设为 /workspace（tmpfs 挂载点本身），
+        # 不能设为 /workspace/work，否则 runc 在挂载空 tmpfs 后会以 root:root 建目录导致 UID 1000 不可写。
         create_body: dict[str, Any] = {
             "Image": image,
-            "Cmd": ["sleep", "infinity"],
+            "Cmd": [
+                "/bin/sh",
+                "-c",
+                "mkdir -p /workspace/inputs /workspace/outputs /workspace/skills /workspace/work && exec sleep infinity",
+            ],
             "User": "1000:1000",
-            "WorkingDir": SANDBOX_DEFAULT_WORKDIR,
+            "WorkingDir": SANDBOX_WORKSPACE,
             "Env": [
                 "HOME=/workspace",
                 "LANG=C.UTF-8",
@@ -393,7 +592,8 @@ class SandboxManager:
             )
             if resp.status_code == 404:
                 raise SandboxError(
-                    f"沙箱镜像 {image} 不存在，请在服务器执行：docker build -f Dockerfile.sandbox -t {image} ."
+                    f"沙箱镜像 {image} 不存在，请在服务器执行："
+                    "docker compose -f docker-compose.yml -f docker-compose.sandbox.yml up -d --build"
                 )
             if resp.status_code not in (200, 201):
                 raise SandboxError(f"创建沙箱容器失败：{_extract_docker_error(resp)}")
@@ -406,17 +606,24 @@ class SandboxManager:
                 await self._destroy_container(container_id)
                 raise SandboxError(f"启动沙箱容器失败：{_extract_docker_error(start_resp)}")
 
-            # tmpfs 挂载会覆盖镜像内的空目录，启动后立即用 Archive API 创建标准工作子目录
-            init_tar = _build_workspace_init_tar()
-            put_resp = await client.put(
-                f"/containers/{container_id}/archive",
-                params={"path": SANDBOX_WORKSPACE},
-                content=init_tar,
-                headers={"Content-Type": "application/x-tar"},
+        # 同步在容器挂载命名空间内确保标准工作区目录已就绪（绕开 Docker PUT /archive 对 ReadonlyRootfs 的拒绝）
+        try:
+            init_code, _out, init_err, _trunc, timed_out = await self._raw_exec(
+                container_id,
+                cmd=[
+                    "/bin/sh",
+                    "-c",
+                    "mkdir -p /workspace/inputs /workspace/outputs /workspace/skills /workspace/work",
+                ],
+                workdir=SANDBOX_WORKSPACE,
+                timeout_seconds=15,
             )
-            if put_resp.status_code not in (200, 201, 204):
+            if timed_out or init_code != 0:
                 await self._destroy_container(container_id)
-                raise SandboxError(f"初始化沙箱工作区失败：{_extract_docker_error(put_resp)}")
+                raise SandboxError(f"初始化沙箱工作区失败：{init_err.strip() or f'exit {init_code}'}")
+        except SandboxError:
+            await self._destroy_container(container_id)
+            raise
 
         now = time.monotonic()
         return SandboxSession(
@@ -460,7 +667,6 @@ class SandboxManager:
             ):
                 existing.last_used_at = time.monotonic()
                 return existing
-            # 配置变更或容器意外退出，先回收再重建
             async with self._pool_lock:
                 self._sessions.pop(conversation_id, None)
             await self._destroy_container(existing.container_id)
@@ -577,39 +783,91 @@ class SandboxManager:
         return entries, added, to_remove
 
     async def _put_archive(self, container_id: str, entries: list[tuple[str, bytes, int]]) -> None:
+        """通过容器内 exec 将压缩 tar 安全解压到 /workspace tmpfs（兼容 ReadonlyRootfs）。"""
         if not entries:
             return
-        tar_bytes = await asyncio.to_thread(_build_files_tar, entries)
-        async with self._client(timeout=60.0) as client:
-            resp = await client.put(
-                f"/containers/{container_id}/archive",
-                params={"path": SANDBOX_WORKSPACE},
-                content=tar_bytes,
-                headers={"Content-Type": "application/x-tar"},
-            )
-            if resp.status_code not in (200, 201, 204):
-                raise SandboxError(f"同步文件到沙箱失败：{_extract_docker_error(resp)}")
+        tgz_bytes = await asyncio.to_thread(_build_files_tar, entries, compressed=True)
+        b64_text = base64.b64encode(tgz_bytes).decode("ascii")
+        batch_limit = _ENV_CHUNK_CHARS * _ENV_CHUNKS_PER_EXEC
 
-    async def _raw_exec(
+        def _env_for_slice(slice_text: str) -> list[str]:
+            return [
+                f"XAPI_B64_{idx}={slice_text[pos : pos + _ENV_CHUNK_CHARS]}"
+                for idx, pos in enumerate(range(0, len(slice_text), _ENV_CHUNK_CHARS))
+            ]
+
+        if len(b64_text) <= batch_limit:
+            code, _out, err, _trunc, timed_out = await self._raw_exec(
+                container_id,
+                cmd=["python3", "-c", _EXTRACT_INLINE_PY],
+                workdir=SANDBOX_WORKSPACE,
+                timeout_seconds=60,
+                env=_env_for_slice(b64_text),
+            )
+            if timed_out or code != 0:
+                raise SandboxError(f"同步文件到沙箱失败：{err.strip() or f'exit {code}'}")
+            return
+
+        # 大文件分块写入 /workspace 临时压缩包后一次性解压并删除
+        tmp_archive = f"{SANDBOX_WORKSPACE}/.xapi_sync_{secrets.token_hex(6)}.tgz"
+        try:
+            for batch_idx, start in enumerate(range(0, len(b64_text), batch_limit)):
+                slice_text = b64_text[start : start + batch_limit]
+                mode = "wb" if batch_idx == 0 else "ab"
+                code, _out, err, _trunc, timed_out = await self._raw_exec(
+                    container_id,
+                    cmd=["python3", "-c", _APPEND_CHUNK_PY, tmp_archive, mode],
+                    workdir=SANDBOX_WORKSPACE,
+                    timeout_seconds=60,
+                    env=_env_for_slice(slice_text),
+                )
+                if timed_out or code != 0:
+                    raise SandboxError(f"同步大文件到沙箱失败：{err.strip() or f'exit {code}'}")
+            code, _out, err, _trunc, timed_out = await self._raw_exec(
+                container_id,
+                cmd=["python3", "-c", _EXTRACT_FILE_PY, tmp_archive],
+                workdir=SANDBOX_WORKSPACE,
+                timeout_seconds=60,
+            )
+            if timed_out or code != 0:
+                raise SandboxError(f"解压沙箱同步文件失败：{err.strip() or f'exit {code}'}")
+        except Exception:
+            with suppress(Exception):
+                await self._raw_exec(
+                    container_id,
+                    cmd=["/bin/sh", "-c", f"rm -f -- {tmp_archive}"],
+                    workdir=SANDBOX_WORKSPACE,
+                    timeout_seconds=10,
+                )
+            raise
+
+    async def _raw_exec_bytes(
         self,
         container_id: str,
         *,
         cmd: list[str],
         workdir: str = SANDBOX_DEFAULT_WORKDIR,
         timeout_seconds: int = 60,
-    ) -> tuple[int, str, str, bool, bool]:
-        """在指定容器内执行命令，返回 (exit_code, stdout, stderr, truncated, timed_out)。"""
+        env: list[str] | None = None,
+        max_stdout_bytes: int = MAX_CAPTURED_STREAM_BYTES,
+        max_stderr_bytes: int = MAX_CAPTURED_STREAM_BYTES,
+    ) -> tuple[int, bytes, bytes, bool, bool]:
+        """在指定容器内执行命令，返回 (exit_code, stdout_bytes, stderr_bytes, truncated, timed_out)。"""
+        exec_body: dict[str, Any] = {
+            "AttachStdout": True,
+            "AttachStderr": True,
+            "Tty": False,
+            "User": "1000:1000",
+            "WorkingDir": workdir,
+            "Cmd": cmd,
+        }
+        if env:
+            exec_body["Env"] = env
+
         async with self._client(timeout=float(timeout_seconds) + 15.0) as client:
             create_resp = await client.post(
                 f"/containers/{container_id}/exec",
-                json={
-                    "AttachStdout": True,
-                    "AttachStderr": True,
-                    "Tty": False,
-                    "User": "1000:1000",
-                    "WorkingDir": workdir,
-                    "Cmd": cmd,
-                },
+                json=exec_body,
             )
             if create_resp.status_code not in (200, 201):
                 raise SandboxError(f"创建沙箱命令失败：{_extract_docker_error(create_resp)}")
@@ -618,8 +876,10 @@ class SandboxManager:
                 raise SandboxError("Docker 未返回 exec ID")
 
             timed_out = False
-            raw_chunks = bytearray()
-            max_raw = MAX_CAPTURED_STREAM_BYTES * 2 + 4096
+            demuxer = _IncrementalDockerDemuxer(
+                max_stdout_bytes=max_stdout_bytes,
+                max_stderr_bytes=max_stderr_bytes,
+            )
 
             async def _run_stream() -> None:
                 async with client.stream(
@@ -634,17 +894,15 @@ class SandboxManager:
                             f"启动沙箱命令失败：HTTP {stream_resp.status_code} {body[:200].decode('utf-8', errors='replace')}"
                         )
                     async for chunk in stream_resp.aiter_bytes():
-                        if len(raw_chunks) < max_raw:
-                            raw_chunks.extend(chunk[: max_raw - len(raw_chunks)])
+                        demuxer.feed(chunk)
 
             try:
                 await asyncio.wait_for(_run_stream(), timeout=float(timeout_seconds))
             except TimeoutError:
                 timed_out = True
 
-            stdout, stderr, truncated = demux_docker_stream(bytes(raw_chunks))
             if timed_out:
-                return 124, stdout, stderr, truncated, True
+                return 124, bytes(demuxer.stdout), bytes(demuxer.stderr), demuxer.truncated, True
 
             inspect_resp = await client.get(f"/exec/{exec_id}/json")
             exit_code = 0
@@ -653,7 +911,34 @@ class SandboxManager:
                     raw_code = inspect_resp.json().get("ExitCode")
                     if isinstance(raw_code, int):
                         exit_code = raw_code
-            return exit_code, stdout, stderr, truncated, False
+            return exit_code, bytes(demuxer.stdout), bytes(demuxer.stderr), demuxer.truncated, False
+
+    async def _raw_exec(
+        self,
+        container_id: str,
+        *,
+        cmd: list[str],
+        workdir: str = SANDBOX_DEFAULT_WORKDIR,
+        timeout_seconds: int = 60,
+        env: list[str] | None = None,
+    ) -> tuple[int, str, str, bool, bool]:
+        """在指定容器内执行命令，返回 (exit_code, stdout, stderr, truncated, timed_out)。"""
+        exit_code, out_b, err_b, truncated, timed_out = await self._raw_exec_bytes(
+            container_id,
+            cmd=cmd,
+            workdir=workdir,
+            timeout_seconds=timeout_seconds,
+            env=env,
+            max_stdout_bytes=MAX_CAPTURED_STREAM_BYTES,
+            max_stderr_bytes=MAX_CAPTURED_STREAM_BYTES,
+        )
+        return (
+            exit_code,
+            out_b.decode("utf-8", errors="replace"),
+            err_b.decode("utf-8", errors="replace"),
+            truncated,
+            timed_out,
+        )
 
     async def exec_command(
         self,
@@ -753,7 +1038,6 @@ class SandboxManager:
             sess.last_used_at = time.monotonic()
 
             if timed_out:
-                # 超时后杀掉可能残留的后台子进程，避免占满 PID 配额
                 with suppress(Exception):
                     await self._raw_exec(
                         sess.container_id,
@@ -800,21 +1084,43 @@ class SandboxManager:
 
             settings = get_settings()
             max_bytes = max(1024 * 1024, int(settings.sandbox_max_export_bytes))
-            async with self._client(timeout=60.0) as client:
-                resp = await client.get(
-                    f"/containers/{sess.container_id}/archive",
-                    params={"path": norm_path},
-                )
-                if resp.status_code == 404:
-                    raise SandboxError(f"沙箱中不存在该文件：{norm_path}")
-                if resp.status_code != 200:
-                    raise SandboxError(f"从沙箱读取文件失败：{_extract_docker_error(resp)}")
-                tar_bytes = resp.content
+            exit_code, raw, err_b, truncated, timed_out = await self._raw_exec_bytes(
+                sess.container_id,
+                cmd=["python3", "-c", _EXPORT_FILE_PY, norm_path, str(max_bytes)],
+                workdir=SANDBOX_WORKSPACE,
+                timeout_seconds=60,
+                max_stdout_bytes=max_bytes + 1,
+                max_stderr_bytes=8192,
+            )
             sess.last_used_at = time.monotonic()
 
-        extracted_name, raw = await asyncio.to_thread(
-            _extract_single_file_from_tar, tar_bytes, max_bytes=max_bytes
-        )
+        if timed_out:
+            raise SandboxError("从沙箱读取导出文件超时")
+        if exit_code != 0:
+            err_msg = err_b.decode("utf-8", errors="replace").strip()
+            if exit_code == 2 or "ERR:NOT_FOUND" in err_msg:
+                raise SandboxError(f"沙箱中不存在该文件：{norm_path}")
+            if exit_code == 3 or "ERR:SYMLINK" in err_msg:
+                raise SandboxError("出于安全限制，不允许直接导出符号链接，请导出真实文件")
+            if exit_code == 4 or "ERR:IS_DIR" in err_msg:
+                raise SandboxError("导出路径是目录，请先打包成 zip/tar 或指定具体文件路径")
+            if exit_code == 5 or "ERR:NOT_FILE" in err_msg:
+                raise SandboxError("目标不是常规文件，无法导出")
+            if exit_code == 6 or "ERR:EMPTY" in err_msg:
+                raise SandboxError("导出文件内容为空")
+            if exit_code == 7 or "ERR:TOO_LARGE" in err_msg:
+                raise SandboxError(
+                    f"文件超过导出大小上限（{ext_files.format_size_label(max_bytes)}）"
+                )
+            raise SandboxError(f"从沙箱读取文件失败：{err_msg or f'exit {exit_code}'}")
+        if truncated or len(raw) > max_bytes:
+            raise SandboxError(
+                f"文件超过导出大小上限（{ext_files.format_size_label(max_bytes)}）"
+            )
+        if not raw:
+            raise SandboxError("导出文件内容为空")
+
+        extracted_name = posixpath.basename(norm_path) or "sandbox_output.bin"
         final_name = ext_files.sanitize_filename(filename or extracted_name, fallback="sandbox_output.bin")
         guessed_mime, _ = mimetypes.guess_type(final_name)
         content_type = ext_files.normalize_content_type(guessed_mime or "application/octet-stream")
@@ -849,7 +1155,6 @@ class SandboxManager:
                 db.close()
 
         info = await asyncio.to_thread(_persist)
-        # 避免下一次 exec 时把刚导出的产物又重复塞回 inputs/
         if sess is not None:
             sess.synced_attachments[info["id"]] = norm_path
         return {
