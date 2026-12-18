@@ -169,8 +169,11 @@ PIXEL_SIZES = (
     "1536x3072",
     "1920x3840",
 )
-# gpt-image-2 / 2.5 仅支持 1K 的固定像素（比例之外的另一种写法）
-GPT_1K_PIXEL = ("1024x1024",)
+# Grsai GPT Image 标准版支持的 1K 像素写法
+GPT_1K_PIXEL = (
+    "1024x1024", "1672x941", "941x1672", "1443x1090", "1090x1443", "1536x1024", "1024x1536",
+    "1408x1120", "1120x1408", "1920x832", "832x1920", "896x1792", "1792x896",
+)
 GPT_RATIO_SIZES = GPT_RATIOS + GPT_1K_PIXEL
 
 IMAGE_SIZE_PARAM = ParamSpec(

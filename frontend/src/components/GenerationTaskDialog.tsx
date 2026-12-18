@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Download, RotateCcw, Trash2, Wand2 } from 'lucide-react'
+import { Download, ExternalLink, RotateCcw, Trash2, Wand2 } from 'lucide-react'
 import { api, type GenerationTask } from '../lib/api'
 import { formatBytes, formatTime, isTaskActive, statusLabel, statusTone, taskModelLabel, taskParamSummary } from '../lib/generation'
 import { notifyBad, notifyOk } from '../lib/toast'
@@ -121,7 +121,7 @@ export function GenerationTaskDialog({
                         <img src={asset.url} alt="生成结果" className="w-full rounded-md border border-line" />
                       )
                     ) : (
-                      <div className="flex h-32 items-center justify-center rounded-md border border-dashed border-line text-xs text-mist">
+                      <div className="flex min-h-32 items-center justify-center break-all rounded-md border border-dashed border-line p-3 text-center text-xs text-mist">
                         {asset.status === 'failed' ? asset.error_message || '转存失败' : '结果转存中…'}
                       </div>
                     )}
@@ -133,6 +133,10 @@ export function GenerationTaskDialog({
                       {asset.url ? (
                         <a href={asset.url} download className="inline-flex items-center gap-1 hover:text-paper">
                           <Download size={12} /> 下载
+                        </a>
+                      ) : asset.remote_url?.startsWith('https://') ? (
+                        <a href={asset.remote_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 hover:text-paper">
+                          <ExternalLink size={12} /> 打开上游临时链接
                         </a>
                       ) : null}
                     </div>

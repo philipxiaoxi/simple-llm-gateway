@@ -499,6 +499,8 @@ class GenerationProvider:
                 continue
             param = allowed[key]
             if param.type == "select" and param.options:
+                if isinstance(value, bool) and key in ("promptSkill", "audio"):
+                    value = str(value).lower()
                 values = [option.value for option in param.options]
                 if str(value) not in values:
                     raise CapabilityError(

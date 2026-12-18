@@ -42,7 +42,9 @@ def test_settings_and_catalog(client: TestClient, auth_headers: dict[str, str]) 
     assert body["providers"][0]["provider"] == "gsai"
     assert body["providers"][0]["configured"] is False
     assert len(body["catalog"]["image"]) >= 10
-    assert len(body["catalog"]["video"]) == 1
+    assert {m["id"] for m in body["catalog"]["video"]} == {
+        "minimax-h3", "agnes-video-2.5", "wan-3.0", "happywan",
+    }
     finish = next(m for m in body["catalog"]["video"] if m["id"] == "minimax-h3")
     assert finish["supports_audios"] is True
 

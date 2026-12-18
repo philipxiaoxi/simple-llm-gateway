@@ -3446,6 +3446,7 @@ export type GenerationAsset = {
   status: string
   error_message: string | null
   url?: string
+  remote_url?: string
   // 图片缩略图（列表页用）；无缩略图时前端回退到 url
   thumb_url?: string
 }

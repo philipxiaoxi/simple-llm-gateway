@@ -11,9 +11,10 @@ from fastapi.testclient import TestClient
 
 from app.capabilities.generation.provider import GenerationProvider
 from app.generation import registry, service
-from app.generation.base import InputMedia
+from app.generation.base import InputMedia, ProviderError
 from app.generation.catalog import ModelSpec
 from app.generation.providers import rightapi
+from app.generation.providers.gsai import GsaiAdapter
 from app.generation.providers.rightapi import RightApiAdapter
 
 # --------------------------------------------------------------------------- #
@@ -75,9 +76,17 @@ def test_gsai_catalog_keeps_models_and_human_labels() -> None:
         "gpt-image-2.5",
         "gpt-image-2.5-flare",
         "gpt-image-2.5-sunburst",
+        "gpt-image-2.6",
+        "gpt-image-2.6-flare",
+        "gpt-image-2.6-sunburst",
+        "agnes-video-2.5",
+        "wan-3.0",
+        "happywan",
         "minimax-h3",
         "nano-banana",
         "nano-banana-2",
+        "nano-banana-2.1",
+        "nano-banana-3",
         "nano-banana-2-2k-cl",
         "nano-banana-2-4k-cl",
         "nano-banana-2-cl",
@@ -344,6 +353,79 @@ def _patch_client(
 
 def _media() -> list[InputMedia]:
     return [InputMedia(kind="image", data_url="data:image/png;base64,AAAA")]
+
+
+@pytest.mark.parametrize("suffix", ["", "/", "/v1/", "/v1/api", "/v1/api/generate"])
+def test_gsai_async_image(monkeypatch: pytest.MonkeyPatch, suffix: str) -> None:
+    result = "https://cdn.example.com/result.png"
+    calls = _patch_client(monkeypatch, responses={
+        "post": _FakeResponse({"id": "abc", "status": "running"}),
+        "get": _FakeResponse({"id": "abc", "status": "succeeded", "results": [{"url": result}]}),
+    })
+    adapter = GsaiAdapter("https://grsaiapi.com" + suffix, "Bearer sk-test")
+    spec = registry.get_model("nano-banana-3", provider="gsai")
+    assert spec and service._clean_params(spec, {}) == {}
+    job = adapter.submit(kind="image", model=spec.id, prompt="p", params={}, images=_media(), audios=[])
+    url, request = calls["post"]
+    assert url == "https://grsaiapi.com/v1/api/generate"
+    assert request["headers"]["Authorization"] == "Bearer sk-test"
+    assert request["json"] == {"model": spec.id, "prompt": "p", "replyType": "async", "images": [_media()[0].data_url]}
+    assert job.upstream_id == "abc" and not job.terminal
+    done = adapter.poll(job.upstream_id)
+    assert calls["get"][0] == "https://grsaiapi.com/v1/api/result"
+    assert calls["get"][1]["params"] == {"id": "abc"}
+    assert done.status == "succeeded" and done.results == [result]
+
+
+def test_gsai_video_boundaries(monkeypatch: pytest.MonkeyPatch) -> None:
+    spec = registry.get_model("minimax-h3", provider="gsai")
+    assert spec
+    params = {"aspectRatio": "portrait", "resolution": "1080p", "duration": 10, "seed": 0, "promptSkill": False}
+    with pytest.raises(service.GenerationError, match="10 秒"):
+        service._clean_params(spec, dict(params, duration=11))
+    with pytest.raises(service.GenerationError, match="尾帧"):
+        service._clean_params(spec, dict(params, firstFrame="https://example.com/a.png"))
+    calls = _patch_client(monkeypatch, _FakeResponse({"id": "abc", "status": "running"}))
+    adapter = GsaiAdapter("https://grsaiapi.com", "sk-test")
+    adapter.submit(kind="video", model=spec.id, prompt="p", params=service._clean_params(spec, params), images=[], audios=[])
+    assert calls["post"][1]["json"] == dict(params, model=spec.id, prompt="p", replyType="async")
+
+
+def test_gsai_reference_video(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _patch_client(monkeypatch, _FakeResponse({"id": "abc", "status": "running"}))
+    adapter = GsaiAdapter("https://grsaiapi.com", "sk-test")
+    video = InputMedia("video", "data:video/mp4;base64,AAAA")
+    params = {"duration": 2, "resolution": "720p", "aspectRatio": "adaptive", "audio": "false"}
+    adapter.submit(kind="video", model="wan-3.0", prompt="p", params=params, images=[video, *_media()], audios=[])
+    body = calls["post"][1]["json"]
+    assert body["videos"] == [{"url": video.data_url}]
+    assert body["images"] == [_media()[0].data_url] and body["audio"] is False
+
+
+@pytest.mark.parametrize(("code", "payload", "status", "detail"), [
+    (400, {"status": "violation", "error": "blocked"}, "violation", "blocked"),
+    (400, {"status": "failed", "error": "generate failed"}, "failed", "generate failed"),
+    (401, {"message": "invalid key"}, "failed", "invalid key"),
+    (200, {"status": "succeeded", "results": []}, "failed", "结果链接"),
+])
+def test_gsai_terminal_errors(monkeypatch: pytest.MonkeyPatch, code, payload, status, detail) -> None:
+    _patch_client(monkeypatch, _FakeResponse(payload, code))
+    update = GsaiAdapter("https://grsaiapi.com", "sk-test").poll("abc")
+    assert update.status == status and detail in update.error
+
+
+@pytest.mark.parametrize("code", [429, 503])
+def test_gsai_transient_error(monkeypatch: pytest.MonkeyPatch, code: int) -> None:
+    _patch_client(monkeypatch, _FakeResponse({"status": "failed", "message": "busy"}, code))
+    with pytest.raises(ProviderError, match="busy"):
+        GsaiAdapter("https://grsaiapi.com", "sk-test").poll("abc")
+
+
+def test_generation_download_rejects_fake_ip(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("socket.getaddrinfo", lambda *_: [(None, None, None, None, ("198.18.1.2", 0))])
+    with pytest.raises(ProviderError, match="file5.aitohumanize.com.*DNS") as exc:
+        service._download_result("task", "asset", "https://file5.aitohumanize.com/a.png?token=private", 100)
+    assert "private" not in str(exc.value)
 
 
 def test_rightapi_urls_accept_draw_base_and_site_root() -> None:

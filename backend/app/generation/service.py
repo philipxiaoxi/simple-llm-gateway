@@ -23,7 +23,7 @@ from collections import defaultdict
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 from sqlalchemy import func, select
@@ -573,12 +573,19 @@ def _clean_params(spec: catalog.ModelSpec, raw: dict[str, Any]) -> dict[str, Any
                 raise GenerationError(f"{param.label} 不能大于 {param.maximum}")
             cleaned[param.key] = number
         else:
+            if isinstance(value, bool) and param.key in ("promptSkill", "audio"):
+                value = str(value).lower()
             text = str(value or "").strip()
             if text:
                 cleaned[param.key] = text
     for param in spec.params:
         if param.required and not cleaned.get(param.key):
             raise GenerationError(f"请填写 {param.label}")
+    if spec.provider == "gsai" and spec.id == "minimax-h3":
+        if cleaned.get("resolution") == "1080p" and cleaned["duration"] > 10:
+            raise GenerationError("minimax-h3 的 1080p 视频最多 10 秒")
+        if bool(cleaned.get("firstFrame")) != bool(cleaned.get("lastFrame")):
+            raise GenerationError("minimax-h3 必须同时提供首帧和尾帧")
     return cleaned
 
 
@@ -702,7 +709,7 @@ def _load_inputs(db: Session, task: GenerationTask) -> tuple[list[InputMedia], l
         if asset.kind == "audio":
             audios.append(InputMedia(kind="audio", data_url=data_url))
         else:
-            images.append(InputMedia(kind="image", data_url=data_url))
+            images.append(InputMedia(kind=asset.kind, data_url=data_url))
     return images, audios
 
 
@@ -746,6 +753,7 @@ def _apply_update(db: Session, task: GenerationTask, update: GenerationUpdate) -
             _record_results(db, task, update.results)
     else:
         task.status = STATUS_RUNNING
+        task.error = ""
     task.updated_at = utcnow()
 
 
@@ -911,8 +919,11 @@ def poll_task_now(factory, task_id: str) -> str:
         if task is None:
             session.rollback()
             return "skip"
+        if task.status != STATUS_RUNNING:
+            return "skip"
         if error is not None or update is None:
             task.attempts = int(task.attempts or 0) + 1
+            task.error = f"轮询失败，正在重试：{error}"[:2000]
             task.updated_at = utcnow()
             result = "error"
         else:
@@ -1090,7 +1101,8 @@ def _download_result(
                 # 上游返回的结果地址也逐跳校验，避免被重定向到内网
                 assert_safe_url(current)
             except InfoError as error:
-                raise ProviderError(f"结果地址不安全：{error.message}") from error
+                host = urlsplit(current).hostname
+                raise ProviderError(f"结果地址不安全：{error.message}（{host}，请检查服务器 DNS 解析）") from error
             with client.stream("GET", current) as response:
                 if response.is_redirect and response.headers.get("location"):
                     current = urljoin(current, response.headers["location"])
