@@ -242,6 +242,7 @@ for admin_router in (
     admin_guard.include_router(admin_router)
 app.include_router(admin_info.media_router)
 app.include_router(admin_generation.asset_router)
+app.include_router(admin_assistant.asset_router)
 
 
 @app.exception_handler(RequestValidationError)

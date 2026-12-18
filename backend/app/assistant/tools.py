@@ -1218,12 +1218,15 @@ async def execute_tool(
         except Exception as error:  # noqa: BLE001
             return _error(name, f"沙箱执行异常：{error}")
 
+        res = rewrite_public_links(res, public_origin)
         exit_code = int(res.get("exit_code") or 0)
         timed_out = bool(res.get("timed_out"))
+        staged_count = len(res.get("artifacts") or [])
+        staged_hint = f" · 已自动暂存 {staged_count} 个产出" if staged_count else ""
         summary = (
             f"沙箱命令超时（{res.get('duration_ms', 0)} ms）"
             if timed_out
-            else f"沙箱退出码 {exit_code} · {command[:48]}"
+            else f"沙箱退出码 {exit_code}{staged_hint} · {command[:48]}"
         )
         return {
             "kind": "result",

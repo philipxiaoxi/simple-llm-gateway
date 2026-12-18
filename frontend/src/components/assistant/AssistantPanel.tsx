@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import {
   ArrowDown,
@@ -7,6 +7,7 @@ import {
   Check,
   CheckCircle2,
   Clock3,
+  FolderOpen,
   History,
   ImageIcon,
   Loader2,
@@ -27,6 +28,7 @@ import { api, type AssistantSuggestion } from '../../lib/api'
 import { useCan } from '../../lib/session'
 import { notifyBad } from '../../lib/toast'
 import { cn } from '../../lib/utils'
+import { AssistantFilesDialog } from './AssistantFilesDialog'
 import { AssistantHistoryDialog } from './AssistantHistoryDialog'
 import { useAssistant } from './AssistantProvider'
 import { AssistantSettingsDialog } from './AssistantSettingsDialog'
@@ -90,8 +92,10 @@ export function AssistantPanel() {
   const canManage = useCan('assistant:manage')
   const canViewSkills = useCan('skills:view')
   const reduce = useReducedMotion()
+  const queryClient = useQueryClient()
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
+  const [filesOpen, setFilesOpen] = useState(false)
   const [skillsOpen, setSkillsOpen] = useState(false)
   const [skillFilter, setSkillFilter] = useState('')
   const [dragging, setDragging] = useState(false)
@@ -120,6 +124,21 @@ export function AssistantPanel() {
     staleTime: 60_000,
     retry: false,
   })
+  const convFilesQuery = useQuery({
+    queryKey: ['assistant', 'files', conversationId],
+    queryFn: () => api.assistantConversationFiles(conversationId!),
+    enabled: open && Boolean(conversationId),
+    staleTime: 15_000,
+    retry: false,
+  })
+  const stagedFilesCount = convFilesQuery.data?.staged.length ?? 0
+  const sandboxRunning = Boolean(convFilesQuery.data?.workspace?.running)
+
+  useEffect(() => {
+    if (!streaming && open && conversationId) {
+      void queryClient.invalidateQueries({ queryKey: ['assistant', 'files', conversationId] })
+    }
+  }, [streaming, open, conversationId, queryClient])
   const allSkills = useMemo(() => skillsQuery.data?.items ?? [], [skillsQuery.data?.items])
   const filteredSkills = useMemo(() => {
     const q = skillFilter.trim().toLowerCase()
@@ -328,6 +347,25 @@ export function AssistantPanel() {
                       onClick={() => void loadConversation(lastConversation.id)}
                     >
                       <RotateCcw size={16} />
+                    </button>
+                  ) : null}
+                  {conversationId ? (
+                    <button
+                      type="button"
+                      aria-label="会话文件与工作区"
+                      title={sandboxRunning ? '会话文件暂存区与沙箱工作区（终端运行中）' : '会话文件暂存区与沙箱工作区'}
+                      className="relative flex h-8 w-8 items-center justify-center rounded-md text-mist transition-colors hover:bg-elevate hover:text-paper"
+                      onClick={() => setFilesOpen(true)}
+                    >
+                      <FolderOpen size={16} />
+                      {sandboxRunning ? (
+                        <span className="absolute bottom-1 left-1 h-2 w-2 rounded-full border border-panel bg-ok" />
+                      ) : null}
+                      {stagedFilesCount > 0 ? (
+                        <span className="absolute right-0.5 top-0.5 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-signal px-1 font-mono text-[9px] font-semibold text-on-signal">
+                          {stagedFilesCount > 9 ? '9+' : stagedFilesCount}
+                        </span>
+                      ) : null}
                     </button>
                   ) : null}
                   <button
@@ -816,6 +854,12 @@ export function AssistantPanel() {
               onSaved={async () => {
                 await refreshSettings()
               }}
+            />
+          ) : null}
+          {filesOpen && conversationId ? (
+            <AssistantFilesDialog
+              conversationId={conversationId}
+              onClose={() => setFilesOpen(false)}
             />
           ) : null}
           {historyOpen ? (

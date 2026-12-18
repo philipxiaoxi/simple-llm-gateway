@@ -743,6 +743,7 @@ def _save_tts_audio_attachment(
             "content_type": info["content_type"],
             "size_bytes": info["size_bytes"],
             "download_url": info["download_url"],
+            "force_download_url": info["force_download_url"],
             "expires_at": info["expires_at"],
         }
     ]

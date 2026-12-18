@@ -997,9 +997,41 @@ export type AssistantAttachment = {
   size_label: string
   source: 'upload' | 'artifact' | 'tool' | string
   is_image: boolean
+  sandbox_path?: string
   download_url: string
+  force_download_url?: string
   expires_at: string | null
   created_at: string | null
+}
+
+export type AssistantWorkspaceFile = {
+  path: string
+  rel: string
+  dir: 'outputs' | 'work' | 'inputs' | 'skills' | string
+  name: string
+  size_bytes: number
+  size_label: string
+  mtime_ns: number
+}
+
+export type AssistantSandboxLifecycle = {
+  running: boolean
+  container_id: string
+  network_enabled: boolean
+  ttl_seconds?: number
+  remaining_seconds?: number
+  expires_at?: string | null
+  created_at?: string | null
+}
+
+export type AssistantConversationFiles = {
+  conversation_id: string
+  staged: AssistantAttachment[]
+  workspace: AssistantSandboxLifecycle & {
+    files: AssistantWorkspaceFile[]
+  }
+  sandbox_configured: boolean
+  can_use_sandbox: boolean
 }
 
 export type AssistantActiveRun = {
@@ -1151,6 +1183,38 @@ export const api = {
       `/api/admin/assistant/conversations/${id}/sandbox/reset`,
       { method: 'POST' },
     ),
+  updateAssistantSandboxLifecycle: (
+    id: string,
+    payload: { extend_seconds?: number; ttl_seconds?: number },
+  ) =>
+    request<{ conversation_id: string } & AssistantSandboxLifecycle>(
+      `/api/admin/assistant/conversations/${id}/sandbox`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      },
+    ),
+  stopAssistantSandbox: (id: string) =>
+    request<{ conversation_id: string; stopped: boolean; was_running: boolean }>(
+      `/api/admin/assistant/conversations/${id}/sandbox`,
+      { method: 'DELETE' },
+    ),
+  assistantConversationFiles: (id: string) =>
+    request<AssistantConversationFiles>(`/api/admin/assistant/conversations/${id}/files`),
+  exportAssistantSandboxFile: (id: string, payload: { path: string; filename?: string }) =>
+    request<{
+      attachment_id: string
+      filename: string
+      content_type: string
+      size_bytes: number
+      size_label: string
+      download_url: string
+      force_download_url: string
+      sandbox_path: string
+    }>(`/api/admin/assistant/conversations/${id}/sandbox/export`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   assistantConversations: () =>
     request<{ items: AssistantConversationSummary[] }>('/api/admin/assistant/conversations'),
   assistantSuggestions: () =>

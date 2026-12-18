@@ -86,7 +86,7 @@ def build_system_prompt(
             "`/workspace/skills/` 同步本会话已披露的 Skills（只读）；`/workspace/work/` 为默认工作目录；`/workspace/outputs/` 存放产出文件。\n"
             "- 预装工具：Python 3.11（pandas / openpyxl / pillow / pypdf / python-docx / matplotlib / pyyaml / beautifulsoup4）、ffmpeg、jq、zip/unzip、pdftotext/pdftoppm 等。\n"
             "- 典型场景：音视频转码（如把任意音频用 ffmpeg 转为 16kHz 单声道 16-bit PCM WAV 后再调用 `deepseek_asr`）、数据处理/图表绘制、PDF/Excel/Word 拆分合并、压缩包解包与脚本执行。\n"
-            "- 交付文件：产出文件放入 `/workspace/outputs/` 后，调用 `sandbox_export(path)` 即可导出为会话附件（获得 `attachment_id` 与下载链接），可直接展示给用户或传入 `mcp_call` / `api_call` 接力处理。\n"
+            "- 交付文件：产出文件放入 `/workspace/outputs/` 后，命令结束即会自动暂存到当前会话文件暂存区（保留 7 天）并返回签名下载链接与 `attachment_id`，用户可一键预览/下载，你也可直接传给 `mcp_call` / `api_call` 接力处理；若文件在 `/workspace/work/` 或需自定义文件名，也可显式调用 `sandbox_export(path)`。\n"
         )
 
     skill_rule = (

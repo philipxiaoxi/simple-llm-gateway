@@ -28,6 +28,7 @@ import time
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -177,7 +178,50 @@ with open(p, "rb") as f:
         if not chunk:
             break
         sys.stdout.buffer.write(chunk)
+sys.stdout.buffer.flush()
 """.strip()
+
+_LIST_WORKSPACE_PY = """
+import json, os, posixpath, sys
+dirs = sys.argv[1:] or ["outputs", "work", "inputs", "skills"]
+items = []
+for d in dirs:
+    base = posixpath.join("/workspace", d)
+    if not os.path.isdir(base):
+        continue
+    for root, subdirs, files in os.walk(base):
+        subdirs[:] = sorted(s for s in subdirs if not s.startswith("."))
+        for name in sorted(files):
+            if name.startswith(".") or (d == "inputs" and name == "_manifest.json"):
+                continue
+            full = posixpath.join(root, name)
+            if os.path.islink(full):
+                continue
+            try:
+                st = os.stat(full)
+            except OSError:
+                continue
+            rel = posixpath.relpath(full, "/workspace")
+            items.append({
+                "path": full,
+                "rel": rel,
+                "dir": d,
+                "name": name,
+                "size_bytes": int(st.st_size),
+                "mtime_ns": int(getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9))),
+            })
+            if len(items) >= 200:
+                break
+        if len(items) >= 200:
+            break
+    if len(items) >= 200:
+        break
+sys.stdout.write(json.dumps(items, ensure_ascii=False))
+""".strip()
+
+MAX_AUTO_STAGE_PER_EXEC = 6
+MIN_SANDBOX_TTL_SECONDS = 60
+MAX_SANDBOX_TTL_SECONDS = 24 * 3600
 
 ProgressCallback = Callable[[dict[str, Any]], Awaitable[None]]
 
@@ -195,8 +239,12 @@ class SandboxSession:
     allow_network: bool
     created_at: float
     last_used_at: float
+    ttl_seconds: int = 900
+    expires_at: float = 0.0
+    created_at_wall: float = field(default_factory=time.time)
     synced_attachments: dict[str, str] = field(default_factory=dict)  # attachment_id -> /workspace/inputs/...
     synced_skills: set[str] = field(default_factory=set)
+    exported_output_signatures: dict[str, tuple[int, int]] = field(default_factory=dict)  # path -> (size, mtime_ns)
 
 
 def normalize_sandbox_path(raw: str, *, default: str = SANDBOX_DEFAULT_WORKDIR) -> str:
@@ -626,6 +674,10 @@ class SandboxManager:
             raise
 
         now = time.monotonic()
+        default_ttl = max(
+            MIN_SANDBOX_TTL_SECONDS,
+            min(int(settings.sandbox_idle_ttl_seconds), MAX_SANDBOX_TTL_SECONDS),
+        )
         return SandboxSession(
             conversation_id=conversation_id,
             admin_id=admin_id,
@@ -634,6 +686,9 @@ class SandboxManager:
             allow_network=allow_network,
             created_at=now,
             last_used_at=now,
+            ttl_seconds=default_ttl,
+            expires_at=now + default_ttl,
+            created_at_wall=time.time(),
         )
 
     async def _evict_if_full(self, exclude_conversation_id: str) -> None:
@@ -653,6 +708,41 @@ class SandboxManager:
         if victim is not None:
             await self._destroy_container(victim.container_id)
 
+    def _touch_session(self, sess: SandboxSession) -> None:
+        now = time.monotonic()
+        sess.last_used_at = now
+        sess.expires_at = max(sess.expires_at, now + sess.ttl_seconds)
+
+    def _lifecycle_dict(self, sess: SandboxSession | None) -> dict[str, Any]:
+        settings = get_settings()
+        default_ttl = max(
+            MIN_SANDBOX_TTL_SECONDS,
+            min(int(settings.sandbox_idle_ttl_seconds), MAX_SANDBOX_TTL_SECONDS),
+        )
+        if sess is None:
+            return {
+                "running": False,
+                "container_id": "",
+                "network_enabled": False,
+                "ttl_seconds": default_ttl,
+                "remaining_seconds": 0,
+                "expires_at": None,
+                "created_at": None,
+            }
+        now = time.monotonic()
+        remaining = max(0, int(sess.expires_at - now))
+        wall_expires = datetime.fromtimestamp(time.time() + remaining, tz=UTC).isoformat()
+        wall_created = datetime.fromtimestamp(sess.created_at_wall, tz=UTC).isoformat()
+        return {
+            "running": True,
+            "container_id": sess.container_id[:12],
+            "network_enabled": sess.allow_network,
+            "ttl_seconds": int(sess.ttl_seconds),
+            "remaining_seconds": remaining,
+            "expires_at": wall_expires,
+            "created_at": wall_created,
+        }
+
     async def _ensure_session(
         self,
         *,
@@ -665,7 +755,7 @@ class SandboxManager:
             if existing.allow_network == allow_network and await self._is_container_running(
                 existing.container_id
             ):
-                existing.last_used_at = time.monotonic()
+                self._touch_session(existing)
                 return existing
             async with self._pool_lock:
                 self._sessions.pop(conversation_id, None)
@@ -1035,7 +1125,7 @@ class SandboxManager:
                 workdir=norm_workdir,
                 timeout_seconds=clamped_timeout,
             )
-            sess.last_used_at = time.monotonic()
+            self._touch_session(sess)
 
             if timed_out:
                 with suppress(Exception):
@@ -1046,8 +1136,17 @@ class SandboxManager:
                         timeout_seconds=5,
                     )
 
+            auto_artifacts: list[dict[str, Any]] = []
+            if not timed_out:
+                auto_artifacts = await self._auto_stage_outputs_locked(
+                    db_factory,
+                    sess,
+                    conversation_id=conversation_id,
+                    admin_id=admin_id,
+                )
+
         duration_ms = int((time.perf_counter() - started) * 1000)
-        return {
+        result_dict: dict[str, Any] = {
             "command": cmd_text,
             "workdir": norm_workdir,
             "exit_code": exit_code,
@@ -1060,39 +1159,164 @@ class SandboxManager:
             "network_enabled": sess.allow_network,
             "inputs": dict(sess.synced_attachments),
         }
+        if auto_artifacts:
+            result_dict["artifacts"] = auto_artifacts
+        return result_dict
 
-    async def export_file(
+    async def _list_files_locked(
+        self, container_id: str, dirs: list[str]
+    ) -> list[dict[str, Any]]:
+        code, out, _err, _trunc, timed_out = await self._raw_exec(
+            container_id,
+            cmd=["python3", "-c", _LIST_WORKSPACE_PY, *dirs],
+            workdir=SANDBOX_WORKSPACE,
+            timeout_seconds=10,
+        )
+        if timed_out or code != 0 or not out.strip():
+            return []
+        try:
+            parsed = json.loads(out)
+        except ValueError:
+            return []
+        if not isinstance(parsed, list):
+            return []
+        items: list[dict[str, Any]] = []
+        for entry in parsed:
+            if not isinstance(entry, dict):
+                continue
+            size = int(entry.get("size_bytes") or 0)
+            items.append(
+                {
+                    "path": str(entry.get("path") or ""),
+                    "rel": str(entry.get("rel") or ""),
+                    "dir": str(entry.get("dir") or ""),
+                    "name": str(entry.get("name") or ""),
+                    "size_bytes": size,
+                    "size_label": ext_files.format_size_label(size),
+                    "mtime_ns": int(entry.get("mtime_ns") or 0),
+                }
+            )
+        return items
+
+    async def _auto_stage_outputs_locked(
         self,
         db_factory: Callable[[], Session],
+        sess: SandboxSession,
         *,
         conversation_id: str,
         admin_id: int,
-        path: str,
-        filename: str = "",
-    ) -> dict[str, Any]:
-        if not self.is_configured():
-            raise SandboxError("服务端尚未配置 SANDBOX_DOCKER_URL，沙箱终端不可用")
-        norm_path = normalize_sandbox_path(path, default="")
-        if norm_path == SANDBOX_WORKSPACE:
-            raise SandboxError("请指定要导出的具体文件路径（例如 /workspace/outputs/result.wav）")
+    ) -> list[dict[str, Any]]:
+        """自动扫描 /workspace/outputs/ 的新增或变更文件并导出到会话暂存区。"""
+        settings = get_settings()
+        max_bytes = max(1024 * 1024, int(settings.sandbox_max_export_bytes))
+        files = await self._list_files_locked(sess.container_id, ["outputs"])
+        staged: list[dict[str, Any]] = []
+        for item in files:
+            if len(staged) >= MAX_AUTO_STAGE_PER_EXEC:
+                break
+            path = item["path"]
+            size = item["size_bytes"]
+            mtime_ns = item["mtime_ns"]
+            if not path or size <= 0 or size > max_bytes:
+                continue
+            sig = (size, mtime_ns)
+            if sess.exported_output_signatures.get(path) == sig:
+                continue
+            try:
+                exported = await self._export_file_locked(
+                    db_factory,
+                    sess,
+                    conversation_id=conversation_id,
+                    admin_id=admin_id,
+                    norm_path=path,
+                    filename="",
+                )
+            except SandboxError:
+                continue
+            sess.exported_output_signatures[path] = sig
+            artifacts = exported.get("artifacts") or []
+            if artifacts:
+                staged.append(artifacts[0])
+        return staged
 
+    async def list_workspace(self, conversation_id: str) -> dict[str, Any]:
+        """返回当前会话运行中沙箱的实时文件列表与生命周期信息（未启动容器时返回 running=False）。"""
+        if not self.is_configured():
+            return {**self._lifecycle_dict(None), "files": []}
         lock = self._conv_lock(conversation_id)
         async with lock:
             sess = self._sessions.get(conversation_id)
             if sess is None or not await self._is_container_running(sess.container_id):
-                raise SandboxError("当前会话尚未启动沙箱容器或容器已空闲回收，请先用 sandbox_exec 生成文件")
-
-            settings = get_settings()
-            max_bytes = max(1024 * 1024, int(settings.sandbox_max_export_bytes))
-            exit_code, raw, err_b, truncated, timed_out = await self._raw_exec_bytes(
-                sess.container_id,
-                cmd=["python3", "-c", _EXPORT_FILE_PY, norm_path, str(max_bytes)],
-                workdir=SANDBOX_WORKSPACE,
-                timeout_seconds=60,
-                max_stdout_bytes=max_bytes + 1,
-                max_stderr_bytes=8192,
+                if sess is not None:
+                    async with self._pool_lock:
+                        self._sessions.pop(conversation_id, None)
+                return {**self._lifecycle_dict(None), "files": []}
+            files = await self._list_files_locked(
+                sess.container_id, ["outputs", "work", "inputs", "skills"]
             )
-            sess.last_used_at = time.monotonic()
+            return {
+                **self._lifecycle_dict(sess),
+                "files": files,
+            }
+
+    async def update_session_lifecycle(
+        self,
+        conversation_id: str,
+        *,
+        extend_seconds: int | None = None,
+        ttl_seconds: int | None = None,
+    ) -> dict[str, Any]:
+        """续期或重设当前会话运行中沙箱容器的过期时间。"""
+        if extend_seconds is None and ttl_seconds is None:
+            raise SandboxError("请提供 extend_seconds（续期秒数）或 ttl_seconds（过期秒数）")
+        lock = self._conv_lock(conversation_id)
+        async with lock:
+            sess = self._sessions.get(conversation_id)
+            if sess is None or not await self._is_container_running(sess.container_id):
+                if sess is not None:
+                    async with self._pool_lock:
+                        self._sessions.pop(conversation_id, None)
+                raise SandboxError("当前会话没有运行中的沙箱容器")
+            now = time.monotonic()
+            if ttl_seconds is not None:
+                if ttl_seconds < MIN_SANDBOX_TTL_SECONDS or ttl_seconds > MAX_SANDBOX_TTL_SECONDS:
+                    raise SandboxError(
+                        f"过期时间必须在 {MIN_SANDBOX_TTL_SECONDS // 60} 分钟到 {MAX_SANDBOX_TTL_SECONDS // 3600} 小时之间"
+                    )
+                sess.ttl_seconds = int(ttl_seconds)
+                sess.expires_at = now + sess.ttl_seconds
+            if extend_seconds is not None:
+                if extend_seconds < MIN_SANDBOX_TTL_SECONDS or extend_seconds > MAX_SANDBOX_TTL_SECONDS:
+                    raise SandboxError(
+                        f"续期时长必须在 {MIN_SANDBOX_TTL_SECONDS // 60} 分钟到 {MAX_SANDBOX_TTL_SECONDS // 3600} 小时之间"
+                    )
+                base_deadline = max(now, sess.expires_at)
+                sess.expires_at = min(now + MAX_SANDBOX_TTL_SECONDS, base_deadline + int(extend_seconds))
+                sess.ttl_seconds = max(sess.ttl_seconds, min(MAX_SANDBOX_TTL_SECONDS, int(sess.expires_at - now)))
+            sess.last_used_at = now
+            return self._lifecycle_dict(sess)
+
+    async def _export_file_locked(
+        self,
+        db_factory: Callable[[], Session],
+        sess: SandboxSession,
+        *,
+        conversation_id: str,
+        admin_id: int,
+        norm_path: str,
+        filename: str = "",
+    ) -> dict[str, Any]:
+        settings = get_settings()
+        max_bytes = max(1024 * 1024, int(settings.sandbox_max_export_bytes))
+        exit_code, raw, err_b, truncated, timed_out = await self._raw_exec_bytes(
+            sess.container_id,
+            cmd=["python3", "-c", _EXPORT_FILE_PY, norm_path, str(max_bytes)],
+            workdir=SANDBOX_WORKSPACE,
+            timeout_seconds=60,
+            max_stdout_bytes=max_bytes + 1,
+            max_stderr_bytes=8192,
+        )
+        sess.last_used_at = time.monotonic()
 
         if timed_out:
             raise SandboxError("从沙箱读取导出文件超时")
@@ -1155,8 +1379,7 @@ class SandboxManager:
                 db.close()
 
         info = await asyncio.to_thread(_persist)
-        if sess is not None:
-            sess.synced_attachments[info["id"]] = norm_path
+        sess.synced_attachments[info["id"]] = norm_path
         return {
             "attachment_id": info["id"],
             "filename": info["filename"],
@@ -1164,6 +1387,7 @@ class SandboxManager:
             "size_bytes": info["size_bytes"],
             "size_label": info["size_label"],
             "download_url": info["download_url"],
+            "force_download_url": info["force_download_url"],
             "sandbox_path": norm_path,
             "artifacts": [
                 {
@@ -1173,10 +1397,41 @@ class SandboxManager:
                     "content_type": info["content_type"],
                     "size_bytes": info["size_bytes"],
                     "download_url": info["download_url"],
+                    "force_download_url": info["force_download_url"],
+                    "sandbox_path": norm_path,
                     "expires_at": info["expires_at"],
                 }
             ],
         }
+
+    async def export_file(
+        self,
+        db_factory: Callable[[], Session],
+        *,
+        conversation_id: str,
+        admin_id: int,
+        path: str,
+        filename: str = "",
+    ) -> dict[str, Any]:
+        if not self.is_configured():
+            raise SandboxError("服务端尚未配置 SANDBOX_DOCKER_URL，沙箱终端不可用")
+        norm_path = normalize_sandbox_path(path, default="")
+        if norm_path == SANDBOX_WORKSPACE:
+            raise SandboxError("请指定要导出的具体文件路径（例如 /workspace/outputs/result.wav）")
+
+        lock = self._conv_lock(conversation_id)
+        async with lock:
+            sess = self._sessions.get(conversation_id)
+            if sess is None or not await self._is_container_running(sess.container_id):
+                raise SandboxError("当前会话尚未启动沙箱容器或容器已空闲回收，请先用 sandbox_exec 生成文件")
+            return await self._export_file_locked(
+                db_factory,
+                sess,
+                conversation_id=conversation_id,
+                admin_id=admin_id,
+                norm_path=norm_path,
+                filename=filename,
+            )
 
     async def reset_session(self, conversation_id: str) -> bool:
         lock = self._conv_lock(conversation_id)
@@ -1214,13 +1469,12 @@ class SandboxManager:
         return removed
 
     async def reap_idle(self) -> int:
-        settings = get_settings()
-        ttl = max(60, int(settings.sandbox_idle_ttl_seconds))
         now = time.monotonic()
         expired: list[SandboxSession] = []
         async with self._pool_lock:
             for cid, sess in list(self._sessions.items()):
-                if now - sess.last_used_at >= ttl:
+                deadline = sess.expires_at if sess.expires_at > 0 else (sess.last_used_at + sess.ttl_seconds)
+                if now >= deadline:
                     expired.append(self._sessions.pop(cid))
         for sess in expired:
             await self._destroy_container(sess.container_id)

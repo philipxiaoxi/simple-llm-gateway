@@ -209,10 +209,40 @@ class FakeDockerEngine:
                     mid = max(1, len(raw) // 2)
                     stream = _docker_frame(1, raw[:mid]) + _docker_frame(1, raw[mid:])
                     return httpx.Response(200, content=stream)
+                if "dirs = sys.argv[1:]" in script:
+                    want_dirs = set(cmd_list[3:] or ["outputs", "work", "inputs", "skills"])
+                    listed: list[dict[str, Any]] = []
+                    for fpath, content in sorted(self.workspace_files.get(cid, {}).items()):
+                        if not fpath.startswith("/workspace/"):
+                            continue
+                        rel = fpath[len("/workspace/") :]
+                        top = rel.split("/", 1)[0]
+                        if top not in want_dirs:
+                            continue
+                        name = rel.rsplit("/", 1)[-1]
+                        if name.startswith(".") or (top == "inputs" and name == "_manifest.json"):
+                            continue
+                        listed.append(
+                            {
+                                "path": fpath,
+                                "rel": rel,
+                                "dir": top,
+                                "name": name,
+                                "size_bytes": len(content),
+                                "mtime_ns": 1_700_000_000_000_000_000 + len(content),
+                            }
+                        )
+                    meta["exit_code"] = 0
+                    return httpx.Response(200, content=_docker_frame(1, json.dumps(listed).encode("utf-8")))
 
             # 3. 普通用户命令
             cmd_str = cmd_list[-1] if cmd_list else ""
-            if "fail_cmd" in cmd_str:
+            if "write_auto_output" in cmd_str:
+                self.workspace_files.setdefault(cid, {})["/workspace/outputs/auto_report.txt"] = b"AUTO-STAGED-REPORT"
+                self.workspace_files.setdefault(cid, {})["/workspace/work/draft.csv"] = b"a,b\n1,2\n"
+                meta["exit_code"] = 0
+                stream = _docker_frame(1, b"wrote auto_report.txt\n")
+            elif "fail_cmd" in cmd_str:
                 meta["exit_code"] = 2
                 stream = _docker_frame(1, b"partial out\n") + _docker_frame(2, b"boom error\n")
             else:
@@ -511,9 +541,87 @@ def test_sandbox_end_to_end_with_mocked_docker_api(
     )
     assert exp_out["ok"] is True, exp_out
     exported_att_id = exp_out["result"]["attachment_id"]
+    signed_url = exp_out["result"]["download_url"]
+    force_dl_url = exp_out["result"]["force_download_url"]
+    assert "/api/admin/assistant/files/" in signed_url and "token=" in signed_url
+    assert "download=1" in force_dl_url
+
+    # 免 Authorization 头访问签名直链（模拟浏览器 <img>/<audio>/<a> 下载）
+    anon_inline = client.get(signed_url)
+    assert anon_inline.status_code == 200
+    assert anon_inline.content == wav_bytes
+    assert "inline;" in anon_inline.headers.get("content-disposition", "")
+
+    anon_dl = client.get(force_dl_url)
+    assert anon_dl.status_code == 200
+    assert anon_dl.content == wav_bytes
+    assert "attachment;" in anon_dl.headers.get("content-disposition", "")
+
+    # 伪造令牌必须返回 401
+    bad_tok = client.get(f"/api/admin/assistant/files/{exported_att_id}?token=bad.token.sig")
+    assert bad_tok.status_code == 401
+
+    # 兼容旧的 Bearer 认证接口
     dl = client.get(f"/api/admin/assistant/attachments/{exported_att_id}", headers=auth_headers)
     assert dl.status_code == 200
     assert dl.content == wav_bytes
+
+    # 6b. 验证 /workspace/outputs/ 自动暂存 + 会话文件区/工作区直连 API
+    auto_out = asyncio.run(
+        execute_tool(
+            app=app,
+            token="unused",
+            permissions={"*"},
+            admin_id=1,
+            conversation_id=conv_id,
+            tool_call_id="call_sbx_auto",
+            name="sandbox_exec",
+            arguments={"command": "write_auto_output"},
+            allowed_skill_slugs={allowed_slug},
+        )
+    )
+    assert auto_out["ok"] is True, auto_out
+    auto_artifacts = auto_out["result"].get("artifacts") or []
+    assert any(a["filename"] == "auto_report.txt" for a in auto_artifacts)
+    auto_url = next(a["force_download_url"] for a in auto_artifacts if a["filename"] == "auto_report.txt")
+    assert client.get(auto_url).content == b"AUTO-STAGED-REPORT"
+
+    # 再次执行相同命令不重复暂存未变更的文件
+    auto_out_2 = asyncio.run(
+        execute_tool(
+            app=app,
+            token="unused",
+            permissions={"*"},
+            admin_id=1,
+            conversation_id=conv_id,
+            tool_call_id="call_sbx_auto_2",
+            name="sandbox_exec",
+            arguments={"command": "echo noop"},
+            allowed_skill_slugs={allowed_slug},
+        )
+    )
+    assert auto_out_2["ok"] is True
+    assert not auto_out_2["result"].get("artifacts")
+
+    # 会话文件与工作区列表接口
+    files_resp = client.get(f"/api/admin/assistant/conversations/{conv_id}/files", headers=auth_headers)
+    assert files_resp.status_code == 200, files_resp.text
+    files_data = files_resp.json()
+    assert files_data["workspace"]["running"] is True
+    ws_paths = {f["path"] for f in files_data["workspace"]["files"]}
+    assert "/workspace/outputs/auto_report.txt" in ws_paths
+    assert "/workspace/work/draft.csv" in ws_paths
+    staged_names = {s["filename"] for s in files_data["staged"]}
+    assert {"voice.mp3", "speech.wav", "auto_report.txt"} <= staged_names
+
+    # 直接从工作区取出 /workspace/work/draft.csv 到暂存区并免头下载
+    ws_exp = client.post(
+        f"/api/admin/assistant/conversations/{conv_id}/sandbox/export",
+        headers=auth_headers,
+        json={"path": "/workspace/work/draft.csv"},
+    )
+    assert ws_exp.status_code == 200, ws_exp.text
+    assert client.get(ws_exp.json()["force_download_url"]).content == b"a,b\n1,2\n"
 
     # 7. 开启「执行命令前需人工审批」后，sandbox_exec 生成审批单
     client.put(
@@ -570,14 +678,72 @@ def test_sandbox_end_to_end_with_mocked_docker_api(
     assert denied_tool["ok"] is False
     assert "assistant:sandbox" in denied_tool["error"]
 
-    # 9. 重置会话沙箱销毁容器 & 孤儿清理
-    reset_resp = client.post(
-        f"/api/admin/assistant/conversations/{conv_id}/sandbox/reset",
+    # 9. 生命周期管理：设置过期时间、续期、权限拦截、立即结束容器 & 孤儿清理
+    assert files_data["workspace"]["remaining_seconds"] > 0
+    assert files_data["workspace"]["expires_at"] is not None
+
+    # 设置自定义过期时间（30 分钟 = 1800s）
+    ttl_resp = client.patch(
+        f"/api/admin/assistant/conversations/{conv_id}/sandbox",
+        headers=auth_headers,
+        json={"ttl_seconds": 1800},
+    )
+    assert ttl_resp.status_code == 200, ttl_resp.text
+    assert ttl_resp.json()["ttl_seconds"] == 1800
+    assert 1790 <= ttl_resp.json()["remaining_seconds"] <= 1805
+
+    # 续期 +15 分钟（900s）
+    ext_resp = client.patch(
+        f"/api/admin/assistant/conversations/{conv_id}/sandbox",
+        headers=auth_headers,
+        json={"extend_seconds": 900},
+    )
+    assert ext_resp.status_code == 200, ext_resp.text
+    assert ext_resp.json()["remaining_seconds"] >= 2680
+
+    # 超范围参数返回 422
+    bad_ttl = client.patch(
+        f"/api/admin/assistant/conversations/{conv_id}/sandbox",
+        headers=auth_headers,
+        json={"ttl_seconds": 10},
+    )
+    assert bad_ttl.status_code == 422
+
+    # 无 assistant:sandbox 权限不能续期或结束容器
+    assert (
+        client.patch(
+            f"/api/admin/assistant/conversations/{conv_id}/sandbox",
+            headers={"Authorization": f"Bearer {user_token}"},
+            json={"extend_seconds": 600},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.delete(
+            f"/api/admin/assistant/conversations/{conv_id}/sandbox",
+            headers={"Authorization": f"Bearer {user_token}"},
+        ).status_code
+        == 403
+    )
+
+    # 立即结束容器（DELETE /sandbox），确认容器已销毁且暂存区文件仍可读
+    stop_resp = client.delete(
+        f"/api/admin/assistant/conversations/{conv_id}/sandbox",
         headers=auth_headers,
     )
-    assert reset_resp.status_code == 200
-    assert reset_resp.json()["was_running"] is True
+    assert stop_resp.status_code == 200, stop_resp.text
+    assert stop_resp.json()["stopped"] is True
+    assert stop_resp.json()["was_running"] is True
     assert cid in fake_docker.deleted_ids
+
+    # 容器结束后再次续期返回 404，但暂存区签名文件依然可下载
+    after_stop_patch = client.patch(
+        f"/api/admin/assistant/conversations/{conv_id}/sandbox",
+        headers=auth_headers,
+        json={"extend_seconds": 600},
+    )
+    assert after_stop_patch.status_code == 404
+    assert client.get(force_dl_url).content == wav_bytes
 
     fake_docker.containers["orphan_1"] = {
         "name": "xapi-sbx-orphan",

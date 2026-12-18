@@ -24,12 +24,26 @@ from sqlalchemy.orm import Session
 
 from app.clock import utcnow
 from app.config import get_settings
+from app.info.tokens import make_token, media_id_from_token
 from app.models import AssistantAttachment, ExternalMcpArtifact, ExternalMcpInputFile
 from app.services import external_mcp_artifacts as ext_files
 
-ATTACHMENT_TTL = timedelta(hours=24)
+ATTACHMENT_TTL = timedelta(days=7)
+ATTACHMENT_TOKEN_TTL_SECONDS = 7 * 86400
+_ATTACHMENT_TOKEN_PREFIX = "assistant_att:"
 MAX_VISION_IMAGE_BYTES = 8 * 1024 * 1024
 IMAGE_MIME_PREFIX = "image/"
+
+
+def signed_attachment_url(attachment_id: str, *, download: bool = False) -> str:
+    """生成免 Authorization 头的 HMAC 签名直链（适配浏览器 <img>/<audio>/<video> 与直接下载）。"""
+    token = make_token(f"{_ATTACHMENT_TOKEN_PREFIX}{attachment_id}", ttl_seconds=ATTACHMENT_TOKEN_TTL_SECONDS)
+    suffix = "&download=1" if download else ""
+    return f"/api/admin/assistant/files/{attachment_id}?token={token}{suffix}"
+
+
+def verify_attachment_token(attachment_id: str, token: str) -> bool:
+    return media_id_from_token(token) == f"{_ATTACHMENT_TOKEN_PREFIX}{attachment_id}"
 
 
 def attachments_dir() -> Path:
@@ -60,6 +74,9 @@ def _parse_meta(raw: str | None) -> dict[str, Any]:
 
 def attachment_payload(row: AssistantAttachment) -> dict[str, Any]:
     meta = _parse_meta(row.meta_json)
+    custom_url = str(meta.get("download_url") or "").strip()
+    inline_url = custom_url or signed_attachment_url(row.id, download=False)
+    force_download_url = custom_url or signed_attachment_url(row.id, download=True)
     return {
         "id": row.id,
         "conversation_id": row.conversation_id,
@@ -69,7 +86,9 @@ def attachment_payload(row: AssistantAttachment) -> dict[str, Any]:
         "size_label": ext_files.format_size_label(int(row.size_bytes or 0)),
         "source": row.source,
         "is_image": row.content_type.startswith(IMAGE_MIME_PREFIX),
-        "download_url": meta.get("download_url") or f"/api/admin/assistant/attachments/{row.id}",
+        "sandbox_path": str(meta.get("sandbox_path") or ""),
+        "download_url": inline_url,
+        "force_download_url": force_download_url,
         "expires_at": _stamp(row.expires_at),
         "created_at": _stamp(row.created_at),
     }

@@ -5,6 +5,7 @@ import json
 import time
 from contextlib import suppress
 from typing import Any
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
@@ -18,8 +19,10 @@ from app.assistant.attachments import (
     cleanup_expired_attachments,
     delete_owned_attachment,
     get_owned_attachment,
+    list_conversation_attachments,
     resolve_attachment_local_path,
     save_uploaded_attachment,
+    verify_attachment_token,
 )
 from app.assistant.context import compact_conversation_history
 from app.assistant.links import public_origin_from_request, rewrite_public_links
@@ -59,9 +62,10 @@ from app.assistant.tools import (
     load_multipart_attachment,
 )
 from app.capabilities.base import CapabilityError
+from app.clock import utcnow
 from app.db import get_db, get_session_factory
 from app.deps import get_current_admin
-from app.models import Admin, AssistantApproval, AssistantMessage, UpstreamAccount
+from app.models import Admin, AssistantApproval, AssistantAttachment, AssistantMessage, UpstreamAccount
 from app.services.permission_guard import has_permission, permissions_for_admin
 
 router = APIRouter(
@@ -69,6 +73,9 @@ router = APIRouter(
     tags=["admin-assistant"],
     dependencies=[Depends(get_current_admin)],
 )
+
+# 免 Bearer 头的签名文件直链路由（浏览器 <img>/<audio>/<video>/<a> 无法带 Authorization 头）
+asset_router = APIRouter(prefix="/api/admin/assistant", tags=["admin-assistant-files"])
 
 SSE_HEADERS = {
     "Cache-Control": "no-cache",
@@ -223,6 +230,167 @@ async def reset_conversation_sandbox(
     _owned_conversation(db, admin, conversation_id)
     existed = await sandbox_manager.reset_session(conversation_id)
     return {"conversation_id": conversation_id, "reset": True, "was_running": existed}
+
+
+@router.patch("/conversations/{conversation_id}/sandbox")
+async def update_conversation_sandbox_lifecycle(
+    conversation_id: str,
+    payload: dict | None = None,
+    admin: Admin = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    """续期或设置当前会话运行中沙箱容器的过期时间。"""
+    _owned_conversation(db, admin, conversation_id)
+    body = payload or {}
+    extend_raw = body.get("extend_seconds")
+    ttl_raw = body.get("ttl_seconds")
+    extend_seconds: int | None = None
+    ttl_seconds: int | None = None
+    try:
+        if extend_raw is not None:
+            if isinstance(extend_raw, bool):
+                raise ValueError
+            extend_seconds = int(extend_raw)
+        if ttl_raw is not None:
+            if isinstance(ttl_raw, bool):
+                raise ValueError
+            ttl_seconds = int(ttl_raw)
+    except (TypeError, ValueError) as error:
+        raise _error("extend_seconds / ttl_seconds 必须是整数秒数", status_code=422) from error
+    try:
+        state = await sandbox_manager.update_session_lifecycle(
+            conversation_id,
+            extend_seconds=extend_seconds,
+            ttl_seconds=ttl_seconds,
+        )
+    except SandboxError as error:
+        status = 404 if "没有运行中" in str(error) else 422
+        raise _error(str(error), status_code=status) from error
+    return {"conversation_id": conversation_id, **state}
+
+
+@router.delete("/conversations/{conversation_id}/sandbox")
+async def stop_conversation_sandbox(
+    conversation_id: str,
+    admin: Admin = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    """立即结束并销毁当前会话的沙箱容器（暂存区文件不受影响）。"""
+    _owned_conversation(db, admin, conversation_id)
+    existed = await sandbox_manager.reset_session(conversation_id)
+    return {"conversation_id": conversation_id, "stopped": True, "was_running": existed}
+
+
+@router.get("/conversations/{conversation_id}/files")
+async def get_conversation_files(
+    conversation_id: str,
+    request: Request,
+    admin: Admin = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    """返回当前会话的文件暂存区（持久化 7 天）与运行中沙箱工作区实时文件列表。"""
+    _owned_conversation(db, admin, conversation_id)
+    origin = public_origin_from_request(request)
+    staged = rewrite_public_links(
+        list_conversation_attachments(db, int(admin.id), conversation_id, limit=100),
+        origin,
+    )
+    permissions = permissions_for_admin(db, admin)
+    row = settings_row(db)
+    can_use_sandbox = bool(
+        row is not None
+        and getattr(row, "allow_sandbox", False)
+        and sandbox_manager.is_configured()
+        and has_permission(permissions, "assistant:sandbox")
+    )
+    workspace = (
+        await sandbox_manager.list_workspace(conversation_id)
+        if can_use_sandbox
+        else {"running": False, "container_id": "", "network_enabled": False, "files": []}
+    )
+    return {
+        "conversation_id": conversation_id,
+        "staged": staged,
+        "workspace": workspace,
+        "sandbox_configured": sandbox_manager.is_configured(),
+        "can_use_sandbox": can_use_sandbox,
+    }
+
+
+@router.post("/conversations/{conversation_id}/sandbox/export")
+async def export_conversation_sandbox_file(
+    conversation_id: str,
+    request: Request,
+    payload: dict | None = None,
+    admin: Admin = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    """直接将本会话沙箱工作区中的任意文件导出到会话暂存区，返回签名下载链接。"""
+    _owned_conversation(db, admin, conversation_id)
+    body = payload or {}
+    path = str(body.get("path") or "").strip()
+    filename = str(body.get("filename") or "").strip()
+    if not path:
+        raise _error("请提供要导出的沙箱文件路径", status_code=422)
+    try:
+        exported = await sandbox_manager.export_file(
+            get_session_factory(),
+            conversation_id=conversation_id,
+            admin_id=int(admin.id),
+            path=path,
+            filename=filename,
+        )
+    except SandboxError as error:
+        raise _error(str(error), status_code=400) from error
+    return rewrite_public_links(exported, public_origin_from_request(request))
+
+
+@asset_router.get("/files/{attachment_id}")
+def serve_signed_attachment(
+    attachment_id: str,
+    token: str = Query(default=""),
+    download: bool = Query(default=False),
+    db: Session = Depends(get_db),
+):
+    """通过 HMAC 签名令牌提供助手暂存文件预览或强制下载（不依赖 Authorization 请求头）。"""
+    if not verify_attachment_token(attachment_id, token):
+        raise HTTPException(
+            status_code=401,
+            detail={"error": {"type": "authentication_error", "message": "无效或已过期的文件访问令牌"}},
+        )
+    row = db.get(AssistantAttachment, attachment_id)
+    if row is None or row.expires_at <= utcnow():
+        raise HTTPException(
+            status_code=404,
+            detail={"error": {"type": "not_found", "message": "暂存文件不存在或已过期"}},
+        )
+    path = resolve_attachment_local_path(db, row)
+    if path is None or not path.is_file():
+        raise HTTPException(
+            status_code=410,
+            detail={"error": {"type": "gone", "message": "暂存文件内容已不可用"}},
+        )
+    media_type = row.content_type or "application/octet-stream"
+    if download:
+        return FileResponse(
+            path,
+            media_type=media_type,
+            filename=row.filename,
+            headers={
+                "Cache-Control": "private, max-age=3600",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+    encoded_name = quote(row.filename)
+    return FileResponse(
+        path,
+        media_type=media_type,
+        headers={
+            "Content-Disposition": f"inline; filename*=UTF-8''{encoded_name}",
+            "Cache-Control": "private, max-age=3600",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @router.get("/suggestions")

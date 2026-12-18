@@ -32,6 +32,7 @@ type ArtifactItem = {
   contentType: string
   sizeBytes?: number
   downloadUrl: string
+  forceDownloadUrl?: string
   expiresAt?: string
 }
 
@@ -120,6 +121,7 @@ function collectArtifacts(result: unknown): ArtifactItem[] {
       contentType: String(rec.content_type ?? rec.mime_type ?? 'application/octet-stream'),
       sizeBytes: typeof rec.size_bytes === 'number' ? rec.size_bytes : undefined,
       downloadUrl: url,
+      forceDownloadUrl: safeUrl(String(rec.force_download_url ?? '')) ?? undefined,
       expiresAt: typeof rec.expires_at === 'string' ? rec.expires_at : undefined,
     })
   }
@@ -602,8 +604,8 @@ export function ToolCallCard({
           {artifacts.map((item) => (
             <a
               key={item.downloadUrl}
-              href={item.downloadUrl}
-              target="_blank"
+              href={item.forceDownloadUrl || item.downloadUrl}
+              download={item.filename}
               rel="noreferrer noopener"
               className="flex items-center gap-2 rounded-lg border border-line/70 bg-panel-2/60 px-2.5 py-1.5 text-[11px] text-paper transition-colors hover:border-signal/40 hover:text-signal"
             >
