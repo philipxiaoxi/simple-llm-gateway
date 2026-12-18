@@ -25,6 +25,7 @@ from app.assistant.context import (
     model_context_window,
 )
 from app.assistant.prompts import build_system_prompt
+from app.assistant.sandbox import sandbox_manager
 from app.assistant.skills_bridge import parse_enabled_skills, resolve_disclosed_skills
 from app.assistant.store import (
     LEGACY_SYSTEM_PROMPTS,
@@ -55,7 +56,7 @@ from app.services.bridge import (
 )
 from app.services.credentials import CredentialError
 from app.services.model_caps import caps_from_heuristic, parse_model_records
-from app.services.permission_guard import permissions_for_admin
+from app.services.permission_guard import has_permission, permissions_for_admin
 
 Event = tuple[str, dict[str, Any]]
 DisconnectCheck = Callable[[], Awaitable[bool]]
@@ -73,6 +74,8 @@ class Runtime:
     history_message_limit: int
     supports_vision: bool = False
     context_window: int = 128_000
+    sandbox_enabled: bool = False
+    sandbox_allow_network: bool = False
 
 
 def _model_supports_vision(account: UpstreamAccount, model_id: str) -> bool:
@@ -238,6 +241,12 @@ async def _prepare_turn(
             history_message_limit=int(row.history_message_limit),
             supports_vision=_model_supports_vision(account, target_model),
             context_window=model_context_window(account, target_model),
+            sandbox_enabled=bool(
+                getattr(row, "allow_sandbox", False)
+                and sandbox_manager.is_configured()
+                and has_permission(permissions, "assistant:sandbox")
+            ),
+            sandbox_allow_network=bool(getattr(row, "sandbox_allow_network", False)),
         )
         return runtime, permissions, ""
     finally:
@@ -484,8 +493,13 @@ async def run_turn(
         custom_prompt=runtime.system_prompt,
         attachments=conv_attachments,
         disclosed_skills=disclosed_skills,
+        sandbox_enabled=runtime.sandbox_enabled,
+        sandbox_network=runtime.sandbox_allow_network,
     )
-    tool_defs = build_tool_defs(has_disclosed_skills=bool(allowed_skill_slugs))
+    tool_defs = build_tool_defs(
+        has_disclosed_skills=bool(allowed_skill_slugs),
+        sandbox_enabled=runtime.sandbox_enabled,
+    )
     messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}, *history]
 
     # 上下文超阈值自动压缩（持久化到会话）
@@ -770,7 +784,7 @@ async def run_turn(
                 if awaiting_approval:
                     # 若后续也是写操作且需要审批，一并生成审批卡片支持批量审批；
                     # 若后续是只读操作，则跳过（保证读在写审批之后执行，避免读到旧数据）。
-                    if not argument_error and not is_tool_call_read_only(app, permissions, name, arguments) and name in {"api_call", "mcp_call"}:
+                    if not argument_error and not is_tool_call_read_only(app, permissions, name, arguments) and name in {"api_call", "mcp_call", "sandbox_exec"}:
                         yield "tool_call", {
                             "id": call["id"],
                             "name": name,
@@ -922,7 +936,7 @@ async def run_turn(
                         untrusted=bool(outcome.get("untrusted")),
                         raw_full=outcome.get("raw_result"),
                     )
-                    if outcome.get("ok")
+                    if (outcome.get("ok") or outcome.get("result") is not None)
                     else json.dumps({"error": outcome.get("error") or "工具执行失败"}, ensure_ascii=False)
                 )
                 messages.append(

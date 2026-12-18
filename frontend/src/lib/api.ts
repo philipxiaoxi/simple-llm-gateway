@@ -1097,8 +1097,33 @@ export type AssistantSettings = {
   external_mcp_allowlist?: string[]
   allow_deepseek_web?: boolean
   allow_deepseek_media?: boolean
+  allow_sandbox?: boolean
+  sandbox_allow_network?: boolean
+  sandbox_require_approval?: boolean
+  sandbox_configured?: boolean
+  sandbox_image?: string
   model_presets?: AssistantModelPreset[]
   updated_at: string | null
+}
+
+export type AssistantSandboxStatus = {
+  configured: boolean
+  docker_url: string
+  image: string
+  reachable: boolean
+  docker_version: string
+  image_ready: boolean | null
+  active_containers: number
+  max_containers: number
+  memory_mb: number
+  cpu_cores: number
+  idle_ttl_seconds: number
+  error: string
+  allow_sandbox: boolean
+  sandbox_allow_network: boolean
+  sandbox_require_approval: boolean
+  has_permission: boolean
+  ready: boolean
 }
 
 export type AssistantModelOption = {
@@ -1120,6 +1145,12 @@ export const api = {
     }),
   assistantModels: () => request<{ items: AssistantModelOption[] }>('/api/admin/assistant/models'),
   assistantPresets: () => request<{ items: AssistantModelPreset[] }>('/api/admin/assistant/presets'),
+  assistantSandboxStatus: () => request<AssistantSandboxStatus>('/api/admin/assistant/sandbox/status'),
+  resetAssistantSandbox: (id: string) =>
+    request<{ conversation_id: string; reset: boolean; was_running: boolean }>(
+      `/api/admin/assistant/conversations/${id}/sandbox/reset`,
+      { method: 'POST' },
+    ),
   assistantConversations: () =>
     request<{ items: AssistantConversationSummary[] }>('/api/admin/assistant/conversations'),
   assistantSuggestions: () =>

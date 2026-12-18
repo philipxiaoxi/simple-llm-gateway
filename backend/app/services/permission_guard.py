@@ -167,6 +167,11 @@ ROUTE_ANY_CODES: dict[tuple[str, str], tuple[str, ...]] = {
         "info:source_update",
         "mcp_douyin:provider_manage",
     ),
+    ("GET", "/api/admin/assistant/sandbox/status"): (
+        "assistant:manage",
+        "assistant:sandbox",
+        "assistant:view",
+    ),
 }
 
 ROUTE_OVERRIDES: dict[tuple[str, str], str] = {
@@ -251,10 +256,12 @@ ROUTE_OVERRIDES: dict[tuple[str, str], str] = {
     ("DELETE", "/api/admin/mcp/external-services/{service_id}/credentials/{credential_id}"): "mcp_external:manage",
     ("PUT", "/api/admin/assistant/settings"): "assistant:manage",
     ("GET", "/api/admin/assistant/models"): "assistant:manage",
+    ("GET", "/api/admin/assistant/sandbox/status"): "assistant:manage",
     ("GET", "/api/admin/assistant/presets"): "assistant:view",
     ("POST", "/api/admin/assistant/conversations"): "assistant:view",
     ("PATCH", "/api/admin/assistant/conversations/{conversation_id}"): "assistant:view",
     ("DELETE", "/api/admin/assistant/conversations/{conversation_id}"): "assistant:view",
+    ("POST", "/api/admin/assistant/conversations/{conversation_id}/sandbox/reset"): "assistant:sandbox",
     ("POST", "/api/admin/assistant/conversations/{conversation_id}/messages"): "assistant:view",
     ("GET", "/api/admin/assistant/conversations/{conversation_id}/stream"): "assistant:view",
     ("POST", "/api/admin/assistant/conversations/{conversation_id}/cancel"): "assistant:view",

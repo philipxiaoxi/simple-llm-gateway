@@ -28,6 +28,8 @@ def build_system_prompt(
     custom_prompt: str = "",
     attachments: list[dict[str, Any]] | None = None,
     disclosed_skills: list[dict[str, Any]] | None = None,
+    sandbox_enabled: bool = False,
+    sandbox_network: bool = False,
 ) -> str:
     base = (custom_prompt or "").strip() or DEFAULT_SYSTEM_PROMPT
     context_lines = [
@@ -74,6 +76,19 @@ def build_system_prompt(
         else ""
     )
 
+    sandbox_section = ""
+    if sandbox_enabled:
+        net_tip = "当前已允许访问外网" if sandbox_network else "当前默认断网（NetworkMode: none，仅做本地计算与文件加工）"
+        sandbox_section = (
+            "\n## 内置 Linux 沙箱终端（sandbox_exec / sandbox_export）\n"
+            f"- 每个会话拥有独立的隔离 Docker Linux 容器（{net_tip}）。\n"
+            "- 目录约定：`/workspace/inputs/` 自动同步本会话所有附件（文件名映射见 `/workspace/inputs/_manifest.json`）；"
+            "`/workspace/skills/` 同步本会话已披露的 Skills（只读）；`/workspace/work/` 为默认工作目录；`/workspace/outputs/` 存放产出文件。\n"
+            "- 预装工具：Python 3.11（pandas / openpyxl / pillow / pypdf / python-docx / matplotlib / pyyaml / beautifulsoup4）、ffmpeg、jq、zip/unzip、pdftotext/pdftoppm 等。\n"
+            "- 典型场景：音视频转码（如把任意音频用 ffmpeg 转为 16kHz 单声道 16-bit PCM WAV 后再调用 `deepseek_asr`）、数据处理/图表绘制、PDF/Excel/Word 拆分合并、压缩包解包与脚本执行。\n"
+            "- 交付文件：产出文件放入 `/workspace/outputs/` 后，调用 `sandbox_export(path)` 即可导出为会话附件（获得 `attachment_id` 与下载链接），可直接展示给用户或传入 `mcp_call` / `api_call` 接力处理。\n"
+        )
+
     skill_rule = (
         "10. 只有下方「本会话已由用户按需披露的 Skills」对你可见；当任务命中其中某个 Skill 时，先用 skill_read 读取其 SKILL.md 与参考文件再执行。未披露的 Skill 请勿猜测，若需要可提醒用户在聊天栏选择披露。"
         if disclosed_skills
@@ -100,7 +115,7 @@ def build_system_prompt(
 
 ## 当前上下文
 {chr(10).join(context_lines)}
-{attachment_section}{skills_section}{cap_section}
+{attachment_section}{skills_section}{sandbox_section}{cap_section}
 ## 可用页面（按当前账号权限）
 {_page_lines(permissions)}
 """

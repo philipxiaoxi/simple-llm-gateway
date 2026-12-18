@@ -573,6 +573,9 @@ def _ensure_assistant_columns(connection) -> None:  # type: ignore[no-untyped-de
             "external_mcp_allowlist_json": "ALTER TABLE assistant_settings ADD COLUMN external_mcp_allowlist_json TEXT DEFAULT '[]' NOT NULL",
             "allow_deepseek_web": "ALTER TABLE assistant_settings ADD COLUMN allow_deepseek_web BOOLEAN DEFAULT 0 NOT NULL",
             "allow_deepseek_media": "ALTER TABLE assistant_settings ADD COLUMN allow_deepseek_media BOOLEAN DEFAULT 0 NOT NULL",
+            "allow_sandbox": "ALTER TABLE assistant_settings ADD COLUMN allow_sandbox BOOLEAN DEFAULT 0 NOT NULL",
+            "sandbox_allow_network": "ALTER TABLE assistant_settings ADD COLUMN sandbox_allow_network BOOLEAN DEFAULT 0 NOT NULL",
+            "sandbox_require_approval": "ALTER TABLE assistant_settings ADD COLUMN sandbox_require_approval BOOLEAN DEFAULT 0 NOT NULL",
             "model_presets_json": "ALTER TABLE assistant_settings ADD COLUMN model_presets_json TEXT DEFAULT '[]' NOT NULL",
         }.items():
             if column not in settings_columns:

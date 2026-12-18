@@ -11,6 +11,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from sqlalchemy import text
 
+from app.assistant.sandbox import sandbox_manager
 from app.capabilities import ensure_defaults
 from app.config import get_settings, validate_app_secret_key
 from app.db import get_engine, get_session_factory, init_db
@@ -187,10 +188,14 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         # 安全中心：审计事件异步落库 + 保留期清理
         background_tasks.append(asyncio.create_task(audit_worker()))
         background_tasks.append(asyncio.create_task(security_retention_loop()))
+        # AI 助手内置 Docker 沙箱：启动清理残留孤儿容器 + 后台空闲回收
+        await sandbox_manager.cleanup_orphans()
+        background_tasks.append(asyncio.create_task(sandbox_manager.reap_loop()))
         try:
             with content_worker():
                 yield
         finally:
+            await sandbox_manager.shutdown()
             for task in background_tasks:
                 task.cancel()
             for task in background_tasks:

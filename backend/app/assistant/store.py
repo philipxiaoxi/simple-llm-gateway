@@ -22,6 +22,7 @@ from app.assistant.skills_bridge import (
     render_inline_skills_content,
 )
 from app.clock import utcnow
+from app.config import get_settings
 from app.models import (
     AssistantApproval,
     AssistantConversation,
@@ -224,6 +225,11 @@ def settings_payload(db: Session) -> dict[str, Any]:
         "external_mcp_allowlist": allowlist,
         "allow_deepseek_web": bool(getattr(row, "allow_deepseek_web", False)),
         "allow_deepseek_media": bool(getattr(row, "allow_deepseek_media", False)),
+        "allow_sandbox": bool(getattr(row, "allow_sandbox", False)),
+        "sandbox_allow_network": bool(getattr(row, "sandbox_allow_network", False)),
+        "sandbox_require_approval": bool(getattr(row, "sandbox_require_approval", False)),
+        "sandbox_configured": bool(get_settings().sandbox_docker_url.strip()),
+        "sandbox_image": get_settings().sandbox_image,
         "model_presets": _parse_presets(getattr(row, "model_presets_json", "[]")),
         "updated_at": row.updated_at.isoformat() if row.updated_at else None,
     }
@@ -308,6 +314,12 @@ def update_settings(db: Session, payload: dict[str, Any]) -> dict[str, Any]:
         row.allow_deepseek_web = _as_bool(payload, "allow_deepseek_web", False)
     if "allow_deepseek_media" in payload:
         row.allow_deepseek_media = _as_bool(payload, "allow_deepseek_media", False)
+    if "allow_sandbox" in payload:
+        row.allow_sandbox = _as_bool(payload, "allow_sandbox", False)
+    if "sandbox_allow_network" in payload:
+        row.sandbox_allow_network = _as_bool(payload, "sandbox_allow_network", False)
+    if "sandbox_require_approval" in payload:
+        row.sandbox_require_approval = _as_bool(payload, "sandbox_require_approval", False)
     if "model_presets" in payload:
         raw_presets = payload.get("model_presets")
         if not isinstance(raw_presets, list):

@@ -1,0 +1,42 @@
+# AI 助手内置 Docker 会话沙箱编排叠加文件
+#
+# 使用方式（与 docker-compose.yml 叠加，无需修改原文件）：
+#   1. 首次构建沙箱基础镜像：
+#      docker build -f Dockerfile.sandbox -t xapi-sandbox:latest .
+#   2. 叠加启动（或在 .env 中添加 COMPOSE_FILE=docker-compose.yml:docker-compose.sandbox.yml）：
+#      docker compose -f docker-compose.yml -f docker-compose.sandbox.yml up -d --build
+#   3. 进入管理端「站点助手 -> 设置」检查沙箱状态并开启「启用沙箱终端」。
+
+services:
+  docker-proxy:
+    image: tecnativa/docker-socket-proxy:latest
+    restart: unless-stopped
+    environment:
+      # 仅放开会话沙箱所需的最小 Docker Engine API 集合；
+      # IMAGES / VOLUMES / NETWORKS / SWARM / SECRETS / SYSTEM 均保持默认禁用 (0)
+      CONTAINERS: 1
+      EXEC: 1
+      POST: 1
+      INFO: 1
+      VERSION: 1
+      ALLOW_START: 1
+      ALLOW_STOP: 1
+      ALLOW_RESTARTS: 0
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - sandbox-mgmt
+
+  gateway:
+    depends_on:
+      - docker-proxy
+    environment:
+      SANDBOX_DOCKER_URL: ${SANDBOX_DOCKER_URL:-http://docker-proxy:2375}
+      SANDBOX_IMAGE: ${SANDBOX_IMAGE:-xapi-sandbox:latest}
+    networks:
+      - default
+      - sandbox-mgmt
+
+networks:
+  sandbox-mgmt:
+    internal: true

@@ -30,8 +30,9 @@ from app.assistant.mcp_bridge import (
     tool_access,
 )
 from app.assistant.outputs import output_store
+from app.assistant.sandbox import SANDBOX_DEFAULT_WORKDIR, SandboxError, sandbox_manager
 from app.assistant.skills_bridge import fuzzy_search_disclosed_skills, read_disclosed_skill
-from app.assistant.store import approval_payload, create_approval
+from app.assistant.store import approval_payload, create_approval, settings_row
 from app.capabilities.base import CapabilityError
 from app.db import get_session_factory
 from app.services.permission_guard import has_permission, required_codes
@@ -266,6 +267,65 @@ UI_NAVIGATE_TOOL: dict[str, Any] = {
     },
 }
 
+SANDBOX_EXEC_TOOL: dict[str, Any] = {
+    "type": "function",
+    "function": {
+        "name": "sandbox_exec",
+        "description": (
+            "在当前会话专属的隔离 Linux Docker 沙箱内执行 bash 命令（非 root、只读根文件系统、独立内存工作区）。"
+            "会话附件会自动同步到 /workspace/inputs/（清单见 /workspace/inputs/_manifest.json），"
+            "已披露的 Skills 同步到 /workspace/skills/，预装 Python 3.11（pandas/openpyxl/pillow/pypdf/python-docx/matplotlib）、"
+            "ffmpeg、jq、zip/unzip、pdftotext 等工具。产出文件建议写入 /workspace/outputs/ 后用 sandbox_export 导出。"
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "command": {"type": "string", "description": "要执行的 bash 命令或脚本"},
+                "workdir": {
+                    "type": "string",
+                    "description": "工作目录，必须位于 /workspace 内，默认 /workspace/work",
+                    "default": "/workspace/work",
+                },
+                "timeout_seconds": {
+                    "type": "integer",
+                    "description": "超时秒数（5-180），默认 60",
+                    "default": 60,
+                },
+                "reason": {
+                    "type": "string",
+                    "description": "简述本命令的目的（展示在终端卡片与审批摘要中）",
+                },
+            },
+            "required": ["command"],
+        },
+    },
+}
+
+SANDBOX_EXPORT_TOOL: dict[str, Any] = {
+    "type": "function",
+    "function": {
+        "name": "sandbox_export",
+        "description": (
+            "将沙箱容器 /workspace 内的文件导出为当前会话的附件，返回 attachment_id 与下载链接。"
+            "导出后既会直接展示给用户下载/预览，也可把 attachment_id 传入 mcp_call 或 api_call 继续处理。"
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "沙箱内的文件路径，如 /workspace/outputs/speech.wav",
+                },
+                "filename": {
+                    "type": "string",
+                    "description": "可选，导出展示用的文件名",
+                },
+            },
+            "required": ["path"],
+        },
+    },
+}
+
 TOOL_DEFS = [
     API_SEARCH_TOOL,
     API_DESCRIBE_TOOL,
@@ -315,14 +375,20 @@ _MAX_LLM_CHARS = 8000
 _MCP_CALL_TIMEOUT_SECONDS = 120
 
 
-def build_tool_defs(*, has_disclosed_skills: bool = True) -> list[dict[str, Any]]:
-    if has_disclosed_skills:
-        return [dict(tool) for tool in TOOL_DEFS]
-    return [
+def build_tool_defs(
+    *,
+    has_disclosed_skills: bool = True,
+    sandbox_enabled: bool = False,
+) -> list[dict[str, Any]]:
+    tools = [
         dict(tool)
         for tool in TOOL_DEFS
-        if tool["function"]["name"] not in {"skill_search", "skill_read"}
+        if has_disclosed_skills or tool["function"]["name"] not in {"skill_search", "skill_read"}
     ]
+    if sandbox_enabled:
+        tools.append(dict(SANDBOX_EXEC_TOOL))
+        tools.append(dict(SANDBOX_EXPORT_TOOL))
+    return tools
 
 
 def _compact(value: Any, depth: int = 0) -> Any:
@@ -545,6 +611,21 @@ def _create_approval_sync(
         finally:
             session.close()
     raise last_error or RuntimeError("创建审批失败")
+
+
+def _sandbox_policy_sync() -> tuple[bool, bool, bool]:
+    session = get_session_factory()()
+    try:
+        row = settings_row(session, create=False)
+        if row is None:
+            return False, False, False
+        return (
+            bool(getattr(row, "allow_sandbox", False)),
+            bool(getattr(row, "sandbox_allow_network", False)),
+            bool(getattr(row, "sandbox_require_approval", False)),
+        )
+    finally:
+        session.close()
 
 
 def _error(name: str, message: str) -> dict[str, Any]:
@@ -1053,6 +1134,145 @@ async def execute_tool(
             "raw_result": data,
             "error": "",
             "summary": f"读取 Skill：{data['name']} ({data['file_path']})",
+            "latency_ms": int((time.perf_counter() - started) * 1000),
+            "approval": None,
+            "navigate": None,
+        }
+
+    if name == "sandbox_exec":
+        if not has_permission(permissions, "assistant:sandbox"):
+            return _error(name, "当前账号没有 assistant:sandbox 权限，无法使用沙箱终端")
+        if not sandbox_manager.is_configured():
+            return _error(name, "服务端未配置 SANDBOX_DOCKER_URL，沙箱终端不可用")
+        allow_sandbox, allow_network, require_approval = await asyncio.to_thread(_sandbox_policy_sync)
+        if not allow_sandbox:
+            return _error(name, "管理员尚未开启沙箱终端，请在「站点助手 → 设置」中启用")
+        command = str(arguments.get("command") or "").strip()
+        if not command:
+            return _error(name, "请提供要执行的 command 命令")
+        workdir = str(arguments.get("workdir") or SANDBOX_DEFAULT_WORKDIR).strip() or SANDBOX_DEFAULT_WORKDIR
+        try:
+            timeout_val = int(arguments.get("timeout_seconds") or 60)
+        except (TypeError, ValueError):
+            timeout_val = 60
+        reason = str(arguments.get("reason") or "").strip() or f"沙箱执行命令：{command[:80]}"
+
+        if require_approval:
+            pseudo_op = SimpleNamespace(
+                id="SANDBOX exec",
+                method="EXEC",
+                path=workdir,
+                summary=f"沙箱执行：{command[:80]}",
+                high_risk=False,
+            )
+            body = {
+                "command": command,
+                "workdir": workdir,
+                "timeout_seconds": timeout_val,
+            }
+            try:
+                approval = _create_approval_sync(
+                    conversation_id=conversation_id,
+                    admin_id=admin_id,
+                    tool_call_id=tool_call_id,
+                    operation=pseudo_op,
+                    path_params={},
+                    query={},
+                    body=body,
+                    reason=reason,
+                )
+            except Exception as error:  # noqa: BLE001
+                return _error(name, f"创建沙箱审批失败：{error}")
+            approval["preview"] = {
+                "method": "EXEC",
+                "path": workdir,
+                "query": {},
+                "body": body,
+                "high_risk": False,
+            }
+            return {
+                "kind": "approval",
+                "ok": True,
+                "result": None,
+                "error": "",
+                "summary": f"等待确认：沙箱执行 {command[:60]}",
+                "latency_ms": int((time.perf_counter() - started) * 1000),
+                "approval": approval,
+                "navigate": None,
+            }
+
+        try:
+            res = await sandbox_manager.exec_command(
+                get_session_factory(),
+                conversation_id=conversation_id,
+                admin_id=admin_id,
+                command=command,
+                workdir=workdir,
+                timeout_seconds=timeout_val,
+                allow_network=allow_network,
+                allowed_skill_slugs=allowed_skill_slugs,
+                on_progress=on_progress,
+            )
+        except SandboxError as error:
+            return _error(name, str(error))
+        except Exception as error:  # noqa: BLE001
+            return _error(name, f"沙箱执行异常：{error}")
+
+        exit_code = int(res.get("exit_code") or 0)
+        timed_out = bool(res.get("timed_out"))
+        summary = (
+            f"沙箱命令超时（{res.get('duration_ms', 0)} ms）"
+            if timed_out
+            else f"沙箱退出码 {exit_code} · {command[:48]}"
+        )
+        return {
+            "kind": "result",
+            "ok": exit_code == 0 and not timed_out,
+            "result": compact_result(res),
+            "raw_result": res,
+            "error": (
+                "命令执行超时"
+                if timed_out
+                else ("" if exit_code == 0 else f"退出码 {exit_code}")
+            ),
+            "summary": summary,
+            "latency_ms": int((time.perf_counter() - started) * 1000),
+            "approval": None,
+            "navigate": None,
+        }
+
+    if name == "sandbox_export":
+        if not has_permission(permissions, "assistant:sandbox"):
+            return _error(name, "当前账号没有 assistant:sandbox 权限，无法导出沙箱文件")
+        if not sandbox_manager.is_configured():
+            return _error(name, "服务端未配置 SANDBOX_DOCKER_URL，沙箱终端不可用")
+        allow_sandbox, _allow_network, _require_approval = await asyncio.to_thread(_sandbox_policy_sync)
+        if not allow_sandbox:
+            return _error(name, "管理员尚未开启沙箱终端，请在「站点助手 → 设置」中启用")
+        path = str(arguments.get("path") or "").strip()
+        filename = str(arguments.get("filename") or "").strip()
+        if not path:
+            return _error(name, "请提供沙箱内的文件 path，例如 /workspace/outputs/result.wav")
+        try:
+            exported = await sandbox_manager.export_file(
+                get_session_factory(),
+                conversation_id=conversation_id,
+                admin_id=admin_id,
+                path=path,
+                filename=filename,
+            )
+        except SandboxError as error:
+            return _error(name, str(error))
+        except Exception as error:  # noqa: BLE001
+            return _error(name, f"导出沙箱文件失败：{error}")
+        exported = rewrite_public_links(exported, public_origin)
+        return {
+            "kind": "result",
+            "ok": True,
+            "result": compact_result(exported),
+            "raw_result": exported,
+            "error": "",
+            "summary": f"导出文件：{exported.get('filename', path)}（{exported.get('size_label', '')}）",
             "latency_ms": int((time.perf_counter() - started) * 1000),
             "approval": None,
             "navigate": None,

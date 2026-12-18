@@ -323,6 +323,17 @@ class Settings(BaseSettings):
     security_gateway_ip_rpm: int = 300
     # 安全联系人：配置后 /.well-known/security.txt 才会提供
     security_contact: str = ""
+    # ---- AI 助手内置 Docker 会话沙箱 ----
+    # 留空表示未启用；支持 http://docker-proxy:2375 或 unix:///var/run/docker.sock
+    sandbox_docker_url: str = ""
+    sandbox_image: str = "xapi-sandbox:latest"
+    sandbox_idle_ttl_seconds: int = 900
+    sandbox_max_containers: int = 8
+    sandbox_memory_mb: int = 1024
+    sandbox_cpu_cores: float = 1.0
+    sandbox_pids_limit: int = 64
+    sandbox_exec_timeout_seconds: int = 120
+    sandbox_max_export_bytes: int = 50 * 1024 * 1024
 
     @property
     def oidc_configured(self) -> bool:

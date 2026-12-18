@@ -25,6 +25,7 @@ from app.assistant.context import compact_conversation_history
 from app.assistant.links import public_origin_from_request, rewrite_public_links
 from app.assistant.mcp_bridge import invoke_for_admin
 from app.assistant.run_manager import run_manager
+from app.assistant.sandbox import SANDBOX_DEFAULT_WORKDIR, SandboxError, sandbox_manager
 from app.assistant.skills_bridge import parse_enabled_skills
 from app.assistant.store import (
     append_message,
@@ -43,6 +44,7 @@ from app.assistant.store import (
     public_model_presets,
     rename_conversation,
     settings_payload,
+    settings_row,
     truncate_messages_from,
     update_conversation_model,
     update_conversation_skills,
@@ -184,6 +186,45 @@ def get_assistant_presets(db: Session = Depends(get_db)):
     return {"items": public_model_presets(db)}
 
 
+@router.get("/sandbox/status")
+async def get_sandbox_status(
+    admin: Admin = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    permissions = permissions_for_admin(db, admin)
+    row = settings_row(db)
+    status = await sandbox_manager.health_status()
+    allow_sandbox = bool(getattr(row, "allow_sandbox", False)) if row else False
+    allow_network = bool(getattr(row, "sandbox_allow_network", False)) if row else False
+    require_approval = bool(getattr(row, "sandbox_require_approval", False)) if row else False
+    has_perm = has_permission(permissions, "assistant:sandbox")
+    return {
+        **status,
+        "allow_sandbox": allow_sandbox,
+        "sandbox_allow_network": allow_network,
+        "sandbox_require_approval": require_approval,
+        "has_permission": has_perm,
+        "ready": bool(
+            status.get("configured")
+            and status.get("reachable")
+            and status.get("image_ready") is not False
+            and allow_sandbox
+            and has_perm
+        ),
+    }
+
+
+@router.post("/conversations/{conversation_id}/sandbox/reset")
+async def reset_conversation_sandbox(
+    conversation_id: str,
+    admin: Admin = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    _owned_conversation(db, admin, conversation_id)
+    existed = await sandbox_manager.reset_session(conversation_id)
+    return {"conversation_id": conversation_id, "reset": True, "was_running": existed}
+
+
 @router.get("/suggestions")
 async def get_assistant_suggestions(admin: Admin = Depends(get_current_admin)):
     """按最近会话生成快捷建议；无历史或生成失败时返回默认建议。"""
@@ -208,13 +249,20 @@ def get_assistant_tools(
     db: Session = Depends(get_db),
 ):
     permissions = permissions_for_admin(db, admin)
+    row = settings_row(db)
+    sandbox_enabled = bool(
+        row is not None
+        and getattr(row, "allow_sandbox", False)
+        and sandbox_manager.is_configured()
+        and has_permission(permissions, "assistant:sandbox")
+    )
     return {
         "items": [
             {
                 "name": item["function"]["name"],
                 "description": item["function"].get("description", ""),
             }
-            for item in build_tool_defs()
+            for item in build_tool_defs(sandbox_enabled=sandbox_enabled)
         ],
         "pages": page_directory(permissions),
     }
@@ -436,6 +484,7 @@ async def remove_conversation(
 ):
     row = _owned_conversation(db, admin, conversation_id)
     await run_manager.cancel_run(conversation_id, int(admin.id))
+    await sandbox_manager.reset_session(conversation_id)
     delete_conversation(db, row)
     db.commit()
 
@@ -687,7 +736,12 @@ async def _execute_single_approval(
         conversation_id = approval_row.conversation_id
         tool_call_id = approval_row.tool_call_id
         api_id = approval_row.api_id
-        tool_name = "mcp_call" if api_id.startswith("MCP ") else "api_call"
+        if api_id == "SANDBOX exec":
+            tool_name = "sandbox_exec"
+        elif api_id.startswith("MCP "):
+            tool_name = "mcp_call"
+        else:
+            tool_name = "api_call"
         method = approval_row.method
         path = approval_row.path
         summary = approval_row.summary
@@ -703,7 +757,68 @@ async def _execute_single_approval(
             )
             mark_approval(session, approval_row, status="rejected", error=error_message)
         else:
-            if tool_name == "mcp_call":
+            if tool_name == "sandbox_exec":
+                perms = permissions_for_admin(session, admin)
+                row_cfg = settings_row(session)
+                allow_sandbox = bool(getattr(row_cfg, "allow_sandbox", False)) if row_cfg else False
+                allow_network = bool(getattr(row_cfg, "sandbox_allow_network", False)) if row_cfg else False
+                conv_row = get_conversation(session, int(admin.id), conversation_id)
+                allowed_slugs = set(
+                    parse_enabled_skills(getattr(conv_row, "enabled_skills_json", "[]"))
+                ) if conv_row else set()
+                if not has_permission(perms, "assistant:sandbox"):
+                    ok = False
+                    error_message = "当前账号没有 assistant:sandbox 权限"
+                    tool_content = json.dumps({"error": error_message}, ensure_ascii=False)
+                elif not allow_sandbox or not sandbox_manager.is_configured():
+                    ok = False
+                    error_message = "沙箱终端未启用或未配置"
+                    tool_content = json.dumps({"error": error_message}, ensure_ascii=False)
+                else:
+                    req_dict = request_body if isinstance(request_body, dict) else {}
+                    cmd_str = str(req_dict.get("command") or "").strip()
+                    wd_str = str(req_dict.get("workdir") or SANDBOX_DEFAULT_WORKDIR).strip()
+                    timeout_val = int(req_dict.get("timeout_seconds") or 60)
+                    try:
+                        res = await sandbox_manager.exec_command(
+                            get_session_factory(),
+                            conversation_id=conversation_id,
+                            admin_id=int(admin.id),
+                            command=cmd_str,
+                            workdir=wd_str,
+                            timeout_seconds=timeout_val,
+                            allow_network=allow_network,
+                            allowed_skill_slugs=allowed_slugs,
+                        )
+                        result_payload = res
+                        exit_code = int(res.get("exit_code") or 0)
+                        timed_out = bool(res.get("timed_out"))
+                        ok = exit_code == 0 and not timed_out
+                        error_message = (
+                            "命令执行超时"
+                            if timed_out
+                            else ("" if exit_code == 0 else f"退出码 {exit_code}")
+                        )
+                        tool_content = llm_result(
+                            res,
+                            admin_id=int(admin.id),
+                            conversation_id=conversation_id,
+                            tool_name="sandbox_exec",
+                        )
+                    except SandboxError as error:
+                        ok = False
+                        result_payload = None
+                        error_message = str(error)
+                        tool_content = json.dumps({"error": error_message}, ensure_ascii=False)
+                latency_ms = int((time.perf_counter() - started) * 1000)
+                mark_approval(
+                    session,
+                    approval_row,
+                    status="executed" if ok else "failed",
+                    result=result_payload,
+                    error=error_message,
+                )
+            elif tool_name == "mcp_call":
                 mcp_tool_name = api_id[4:].strip()
                 try:
                     result_payload = await invoke_for_admin(

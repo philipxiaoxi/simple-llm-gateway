@@ -22,7 +22,6 @@ import secrets
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any
 
 from sqlalchemy import select
@@ -687,11 +686,10 @@ def _prepare_attachment_payload(
         args.setdefault("filename", filename)
         args["file_base64"] = base64.b64encode(raw).decode("ascii")
     elif entry.tool.name == "deepseek_asr":
-        filename, ctype, raw = read_attachment_bytes(db, admin_id=admin_id, attachment_id=att_id, max_bytes=8 * 1024 * 1024)
-        args["audio_base64"] = base64.b64encode(raw).decode("ascii")
-        if "format" not in args:
-            suffix = Path(filename).suffix.lower()
-            args["format"] = "ogg" if (suffix in {".ogg", ".opus"} or "ogg" in ctype) else "wav"
+        _filename, _ctype, raw = read_attachment_bytes(db, admin_id=admin_id, attachment_id=att_id, max_bytes=8 * 1024 * 1024)
+        # deepseek_asr 严格校验 set(payload) == {"audio_base64"}（additionalProperties=False），
+        # 不能附带 format 等额外字段，否则会触发 400 "请提供 audio_base64 音频文件"
+        return {"audio_base64": base64.b64encode(raw).decode("ascii")}
     elif entry.tool.name == "docparse_convert":
         filename, _ctype, raw = read_attachment_bytes(db, admin_id=admin_id, attachment_id=att_id, max_bytes=20 * 1024 * 1024)
         args.setdefault("filename", filename)

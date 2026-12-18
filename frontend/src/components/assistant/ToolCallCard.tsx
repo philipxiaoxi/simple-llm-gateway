@@ -10,6 +10,7 @@ import {
   FileAudio,
   FileSearch,
   FileText,
+  FileUp,
   FileVideo,
   Loader2,
   PlugZap,
@@ -17,6 +18,7 @@ import {
   Server,
   ShieldAlert,
   ShieldCheck,
+  Terminal,
   X,
 } from 'lucide-react'
 import { Link } from 'react-router-dom'
@@ -67,6 +69,8 @@ function ToolIcon({ call, size = 14 }: { call: UiToolCall; size?: number }) {
   if (call.name === 'api_search' || call.name === 'mcp_search' || call.name === 'skill_search') return <Search size={size} />
   if (call.name === 'api_describe' || call.name === 'mcp_describe' || call.name === 'read_output') return <FileSearch size={size} />
   if (call.name === 'skill_read') return <BookOpen size={size} />
+  if (call.name === 'sandbox_exec') return <Terminal size={size} />
+  if (call.name === 'sandbox_export') return <FileUp size={size} />
   if (call.name === 'task_wait') return <Clock3 size={size} />
   if (call.name === 'api_call' || call.name === 'mcp_call') return <PlugZap size={size} />
   if (call.name === 'ui_navigate') return <Compass size={size} />
@@ -288,6 +292,20 @@ export function ToolCallCard({
   const isSearch = call.name === 'api_search' || call.name === 'mcp_search'
   const isDescribe = call.name === 'api_describe' || call.name === 'mcp_describe'
   const isNavigate = call.name === 'ui_navigate'
+  const isSandboxExec = call.name === 'sandbox_exec'
+  const sandboxResult = isSandboxExec ? asRecord(call.result) : null
+  const sandboxCommand = isSandboxExec
+    ? String(sandboxResult?.command ?? call.arguments.command ?? '')
+    : ''
+  const sandboxWorkdir = isSandboxExec
+    ? String(sandboxResult?.workdir ?? call.arguments.workdir ?? '/workspace/work')
+    : ''
+  const sandboxStdout = isSandboxExec ? String(sandboxResult?.stdout ?? '') : ''
+  const sandboxStderr = isSandboxExec ? String(sandboxResult?.stderr ?? '') : ''
+  const sandboxExitCode =
+    isSandboxExec && typeof sandboxResult?.exit_code === 'number'
+      ? (sandboxResult.exit_code as number)
+      : null
   const innerTool = call.name === 'mcp_call' ? String(call.arguments.tool_name || '') : ''
   const isExternal = innerTool.startsWith('ext_')
   const rawNavigatePath = isNavigate && call.ok ? String(asRecord(call.result)?.path || call.arguments.path || '') : ''
@@ -490,6 +508,46 @@ export function ToolCallCard({
       {isDescribe ? (
         <div className="border-t border-line/60 px-3 py-2 text-[11px] text-mist">
           已读取 {Array.isArray(asRecord(call.result)?.items) ? (asRecord(call.result)?.items as unknown[]).length : 0} 个定义。
+        </div>
+      ) : null}
+
+      {isSandboxExec && sandboxCommand ? (
+        <div className="border-t border-line/60 bg-ink/70 px-3 py-2 font-mono text-[11px]">
+          <div className="flex items-center justify-between gap-2 text-[10px] text-mist-soft">
+            <span className="truncate">{sandboxWorkdir}</span>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {sandboxResult?.container_id ? (
+                <span className="rounded bg-panel-2 px-1 py-0.5 text-[9px] text-mist-soft">
+                  {String(sandboxResult.container_id)}
+                </span>
+              ) : null}
+              {sandboxExitCode !== null ? (
+                <span
+                  className={cn(
+                    'rounded px-1.5 py-0.5 text-[9px] font-medium',
+                    sandboxExitCode === 0
+                      ? 'bg-ok/15 text-ok'
+                      : 'bg-danger/15 text-danger',
+                  )}
+                >
+                  exit {sandboxExitCode}
+                </span>
+              ) : null}
+            </div>
+          </div>
+          <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-all text-signal">
+            $ {sandboxCommand}
+          </pre>
+          {sandboxStdout ? (
+            <pre className="mt-1.5 max-h-48 overflow-auto whitespace-pre-wrap break-all border-t border-line/40 pt-1.5 leading-4 text-paper/90">
+              {sandboxStdout.length > 4000 ? `${sandboxStdout.slice(0, 4000)}\n…[截断]` : sandboxStdout}
+            </pre>
+          ) : null}
+          {sandboxStderr ? (
+            <pre className="mt-1.5 max-h-36 overflow-auto whitespace-pre-wrap break-all border-t border-danger/25 pt-1.5 leading-4 text-danger/90">
+              {sandboxStderr.length > 2000 ? `${sandboxStderr.slice(0, 2000)}\n…[截断]` : sandboxStderr}
+            </pre>
+          ) : null}
         </div>
       ) : null}
 

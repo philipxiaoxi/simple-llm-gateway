@@ -1,0 +1,46 @@
+FROM python:3.11-slim
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    HOME=/workspace \
+    LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        bash \
+        ca-certificates \
+        curl \
+        ffmpeg \
+        file \
+        git \
+        jq \
+        poppler-utils \
+        unzip \
+        zip \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN pip install --no-cache-dir \
+    beautifulsoup4 \
+    httpx \
+    matplotlib \
+    openpyxl \
+    pandas \
+    pillow \
+    pypdf \
+    python-docx \
+    pyyaml \
+    requests
+
+RUN groupadd -g 1000 sandbox \
+    && useradd -m -u 1000 -g 1000 -s /bin/bash sandbox \
+    && mkdir -p /workspace/inputs /workspace/outputs /workspace/skills /workspace/work \
+    && chown -R sandbox:sandbox /workspace
+
+USER sandbox
+WORKDIR /workspace/work
+
+CMD ["sleep", "infinity"]

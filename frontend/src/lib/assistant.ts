@@ -212,6 +212,8 @@ const TOOL_LABELS: Record<string, string> = {
   read_output: '读取完整输出',
   skill_search: '搜索 Skills',
   skill_read: '读取 Skill 文档',
+  sandbox_exec: '沙箱终端执行',
+  sandbox_export: '导出沙箱文件',
   ui_navigate: '打开页面',
   deepseek_search: '联网搜索',
   deepseek_fetch: '抓取网页正文',

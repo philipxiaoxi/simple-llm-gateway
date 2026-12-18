@@ -1658,6 +1658,9 @@ class AssistantSettings(Base):
     external_mcp_allowlist_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
     allow_deepseek_web: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     allow_deepseek_media: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    allow_sandbox: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    sandbox_allow_network: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    sandbox_require_approval: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     model_presets_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
     updated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 

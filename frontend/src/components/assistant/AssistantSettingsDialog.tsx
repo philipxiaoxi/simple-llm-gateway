@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Loader2, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { Loader2, Plus, RefreshCw, Terminal, Trash2 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 
@@ -19,6 +19,9 @@ type FormState = {
   allowExternalMcp: boolean
   allowDeepseekWeb: boolean
   allowDeepseekMedia: boolean
+  allowSandbox: boolean
+  sandboxAllowNetwork: boolean
+  sandboxRequireApproval: boolean
   modelPresets: AssistantModelPreset[]
 }
 
@@ -35,6 +38,9 @@ function formFrom(settings: AssistantSettings): FormState {
     allowExternalMcp: settings.allow_external_mcp ?? true,
     allowDeepseekWeb: settings.allow_deepseek_web ?? false,
     allowDeepseekMedia: settings.allow_deepseek_media ?? false,
+    allowSandbox: settings.allow_sandbox ?? false,
+    sandboxAllowNetwork: settings.sandbox_allow_network ?? false,
+    sandboxRequireApproval: settings.sandbox_require_approval ?? false,
     modelPresets: settings.model_presets ?? [],
   }
 }
@@ -57,6 +63,13 @@ export function AssistantSettingsDialog({
     staleTime: 60_000,
     retry: false,
   })
+  const sandboxQuery = useQuery({
+    queryKey: ['assistant', 'sandbox', 'status'],
+    queryFn: api.assistantSandboxStatus,
+    staleTime: 10_000,
+    retry: false,
+  })
+  const sandboxStatus = sandboxQuery.data
   const accounts = modelsQuery.data?.items ?? []
   const selectedAccount = accounts.find((account) => String(account.id) === form.accountId)
   const modelOptions = useMemo(() => {
@@ -115,9 +128,13 @@ export function AssistantSettingsDialog({
         allow_external_mcp: form.allowExternalMcp,
         allow_deepseek_web: form.allowDeepseekWeb,
         allow_deepseek_media: form.allowDeepseekMedia,
+        allow_sandbox: form.allowSandbox,
+        sandbox_allow_network: form.sandboxAllowNetwork,
+        sandbox_require_approval: form.sandboxRequireApproval,
         model_presets: form.modelPresets,
       })
       queryClient.setQueryData(['assistant', 'settings'], saved)
+      void queryClient.invalidateQueries({ queryKey: ['assistant', 'sandbox', 'status'] })
       onSaved(saved)
       notifyOk('助手设置已保存')
       onClose()
@@ -222,6 +239,84 @@ export function AssistantSettingsDialog({
             </div>
             <Switch checked={form.allowDeepseekMedia} onCheckedChange={(value) => update('allowDeepseekMedia', value)} />
           </div>
+        </div>
+
+        <div className="space-y-2 rounded-xl border border-line bg-panel-2/40 p-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-paper">
+              <Terminal size={13} className="text-signal" />
+              内置 Docker Linux 沙箱终端
+            </div>
+            <button
+              type="button"
+              onClick={() => void sandboxQuery.refetch()}
+              disabled={sandboxQuery.isFetching}
+              className="inline-flex items-center gap-1 rounded-md border border-line bg-panel px-2 py-1 text-[11px] text-mist transition-colors hover:border-signal/40 hover:text-paper disabled:opacity-50"
+            >
+              <RefreshCw size={11} className={sandboxQuery.isFetching ? 'animate-spin' : ''} />
+              检测状态
+            </button>
+          </div>
+          {sandboxStatus ? (
+            !sandboxStatus.configured ? (
+              <div className="rounded-lg border border-warn/30 bg-warn/10 px-2.5 py-2 text-[11px] leading-5 text-warn">
+                服务端未配置 <code className="font-mono">SANDBOX_DOCKER_URL</code>。部署时叠加仓库内的{' '}
+                <code className="font-mono">docker-compose.sandbox.yml</code> 并构建{' '}
+                <code className="font-mono">Dockerfile.sandbox</code> 即可启用。
+              </div>
+            ) : sandboxStatus.reachable && sandboxStatus.image_ready !== false ? (
+              <div className="flex flex-wrap items-center gap-2 rounded-lg border border-ok/30 bg-ok/10 px-2.5 py-1.5 text-[11px] text-ok">
+                <span className="font-medium">Docker 沙箱已就绪</span>
+                <span className="text-mist">
+                  镜像 <code className="font-mono text-paper">{sandboxStatus.image}</code>
+                  {sandboxStatus.docker_version ? ` · Docker ${sandboxStatus.docker_version}` : ''}
+                  {` · 运行中 ${sandboxStatus.active_containers}/${sandboxStatus.max_containers}`}
+                  {` · ${sandboxStatus.memory_mb}MB / ${sandboxStatus.cpu_cores}C`}
+                </span>
+              </div>
+            ) : (
+              <div className="rounded-lg border border-danger/35 bg-danger/10 px-2.5 py-2 text-[11px] leading-5 text-danger">
+                {sandboxStatus.error || 'Docker 沙箱当前不可达'}
+              </div>
+            )
+          ) : null}
+          <div className="flex items-center justify-between gap-3 py-1">
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-paper">启用沙箱终端（sandbox_exec / sandbox_export）</div>
+              <div className="text-[11px] text-mist">
+                为每个会话按需启动只读根文件系统、非 root、纯内存工作区的独立容器，用于音视频转码、Python 数据分析与文件加工（仍受角色「使用沙箱终端」权限控制）。
+              </div>
+            </div>
+            <Switch checked={form.allowSandbox} onCheckedChange={(value) => update('allowSandbox', value)} />
+          </div>
+          {form.allowSandbox ? (
+            <>
+              <div className="flex items-center justify-between gap-3 border-t border-line/60 py-1 pt-2">
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-paper">允许沙箱访问外网</div>
+                  <div className="text-[11px] text-mist">
+                    默认关闭（<code className="font-mono">NetworkMode: none</code> 完全断网）；开启后容器内可访问外部网络。
+                  </div>
+                </div>
+                <Switch
+                  checked={form.sandboxAllowNetwork}
+                  onCheckedChange={(value) => update('sandboxAllowNetwork', value)}
+                />
+              </div>
+              <div className="flex items-center justify-between gap-3 border-t border-line/60 py-1 pt-2">
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-paper">执行命令前需人工审批</div>
+                  <div className="text-[11px] text-mist">
+                    默认关闭（隔离容器内免审批自动执行）；开启后每次 <code className="font-mono">sandbox_exec</code> 都会弹出确认卡片。
+                  </div>
+                </div>
+                <Switch
+                  checked={form.sandboxRequireApproval}
+                  onCheckedChange={(value) => update('sandboxRequireApproval', value)}
+                />
+              </div>
+            </>
+          ) : null}
         </div>
 
         <div className="space-y-2 rounded-xl border border-line bg-panel-2/40 p-3">

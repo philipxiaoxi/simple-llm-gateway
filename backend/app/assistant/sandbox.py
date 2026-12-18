@@ -1,0 +1,938 @@
+"""AI 助手内置 Docker 会话沙箱管理器。
+
+设计要点：
+1. 纯 httpx 直连 Docker Engine REST API（支持 http://docker-proxy:2375 与 unix:///var/run/docker.sock），
+   零额外第三方依赖、无需在 gateway 容器内安装 docker CLI；
+2. 零宿主机目录挂载（无宿主机路径映射错位风险）：通过 Docker Archive API
+   （PUT / GET /containers/{id}/archive）按需同步会话附件与用户显式披露的 Skills，
+   以及把沙箱产出的文件导出为 AssistantAttachment；
+3. 强隔离与资源配额：ReadonlyRootfs、非 root UID 1000、CapDrop ALL、no-new-privileges、
+   纯内存 tmpfs（/workspace + /tmp）、默认断网（NetworkMode: none）、内存/CPU/PID/超时上限、
+   AutoRemove 与启动孤儿容器清理。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import io
+import json
+import mimetypes
+import posixpath
+import secrets
+import struct
+import tarfile
+import time
+from collections.abc import Awaitable, Callable
+from contextlib import suppress
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+
+import httpx
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.assistant.attachments import (
+    ATTACHMENT_TTL,
+    attachment_file_path,
+    attachment_payload,
+    list_conversation_attachments,
+    resolve_attachment_local_path,
+)
+from app.clock import utcnow
+from app.config import get_settings
+from app.models import AssistantAttachment, Skill
+from app.services import external_mcp_artifacts as ext_files
+from app.services.skills import list_skill_files, read_skill_file
+
+SANDBOX_LABEL_KEY = "xapi.sandbox"
+SANDBOX_LABEL_VALUE = "1"
+SANDBOX_WORKSPACE = "/workspace"
+SANDBOX_DEFAULT_WORKDIR = "/workspace/work"
+MAX_CAPTURED_STREAM_BYTES = 192 * 1024  # 192 KiB per stream
+MAX_SYNC_ATTACHMENT_BYTES = 100 * 1024 * 1024  # 100 MiB per synced input file
+MAX_SYNC_SKILL_BYTES = 10 * 1024 * 1024  # 10 MiB total per skill sync
+
+ProgressCallback = Callable[[dict[str, Any]], Awaitable[None]]
+
+
+class SandboxError(RuntimeError):
+    """沙箱运行或配置错误（直接面向工具返回，不暴露底层堆栈）。"""
+
+
+@dataclass
+class SandboxSession:
+    conversation_id: str
+    admin_id: int
+    container_id: str
+    container_name: str
+    allow_network: bool
+    created_at: float
+    last_used_at: float
+    synced_attachments: dict[str, str] = field(default_factory=dict)  # attachment_id -> /workspace/inputs/...
+    synced_skills: set[str] = field(default_factory=set)
+
+
+def normalize_sandbox_path(raw: str, *, default: str = SANDBOX_DEFAULT_WORKDIR) -> str:
+    """规范化容器内路径，严格限定在 /workspace 下，防止越权路径穿越。"""
+    text = (raw or "").strip()
+    if not text:
+        return default
+    if not text.startswith("/"):
+        text = posixpath.join(SANDBOX_DEFAULT_WORKDIR, text)
+    normalized = posixpath.normpath(text)
+    if normalized == SANDBOX_WORKSPACE or normalized.startswith(SANDBOX_WORKSPACE + "/"):
+        return normalized
+    raise SandboxError(f"路径必须位于 {SANDBOX_WORKSPACE} 目录内：{raw}")
+
+
+def demux_docker_stream(data: bytes, *, max_bytes: int = MAX_CAPTURED_STREAM_BYTES) -> tuple[str, str, bool]:
+    """解析 Docker non-TTY multiplexed stream，分离 stdout 与 stderr。"""
+    if not data:
+        return "", "", False
+    stdout_buf = bytearray()
+    stderr_buf = bytearray()
+    truncated = False
+    pos = 0
+    total = len(data)
+    parsed_any = False
+
+    while pos + 8 <= total:
+        stream_type = data[pos]
+        pad = data[pos + 1 : pos + 4]
+        if stream_type not in (0, 1, 2) or pad != b"\x00\x00\x00":
+            if not parsed_any:
+                # 兜底：部分代理/模拟端点可能返回裸流
+                clipped = data[:max_bytes]
+                return clipped.decode("utf-8", errors="replace"), "", len(data) > max_bytes
+            break
+        frame_len = struct.unpack(">I", data[pos + 4 : pos + 8])[0]
+        pos += 8
+        if frame_len == 0:
+            parsed_any = True
+            continue
+        frame_end = min(total, pos + frame_len)
+        chunk = data[pos:frame_end]
+        pos = frame_end
+        parsed_any = True
+
+        target = stderr_buf if stream_type == 2 else stdout_buf
+        remaining = max_bytes - len(target)
+        if remaining > 0:
+            target.extend(chunk[:remaining])
+            if len(chunk) > remaining:
+                truncated = True
+        else:
+            truncated = True
+
+    return (
+        stdout_buf.decode("utf-8", errors="replace"),
+        stderr_buf.decode("utf-8", errors="replace"),
+        truncated,
+    )
+
+
+def _docker_client_kwargs(docker_url: str, *, timeout: float = 30.0) -> dict[str, Any]:
+    raw = (docker_url or "").strip()
+    if not raw:
+        raise SandboxError("未配置 SANDBOX_DOCKER_URL，内置沙箱不可用")
+    if raw.startswith("unix://"):
+        sock_path = raw[len("unix://") :]
+        if not sock_path:
+            raise SandboxError("SANDBOX_DOCKER_URL unix 路径无效")
+        return {
+            "base_url": "http://docker",
+            "transport": httpx.AsyncHTTPTransport(uds=sock_path),
+            "timeout": httpx.Timeout(timeout, connect=10.0),
+        }
+    if raw.startswith("http://") or raw.startswith("https://"):
+        return {
+            "base_url": raw.rstrip("/"),
+            "timeout": httpx.Timeout(timeout, connect=10.0),
+        }
+    raise SandboxError("SANDBOX_DOCKER_URL 仅支持 http://、https:// 或 unix:// 协议")
+
+
+def _extract_docker_error(response: httpx.Response) -> str:
+    try:
+        payload = response.json()
+        if isinstance(payload, dict) and payload.get("message"):
+            return str(payload["message"])
+    except Exception:  # noqa: BLE001
+        pass
+    text = (response.text or "").strip()
+    return text[:300] or f"HTTP {response.status_code}"
+
+
+def _build_workspace_init_tar() -> bytes:
+    """生成初始化 /workspace/{inputs,outputs,skills,work} 的最小 tar 包。"""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tf:
+        for sub in ("inputs", "outputs", "skills", "work"):
+            info = tarfile.TarInfo(name=sub)
+            info.type = tarfile.DIRTYPE
+            info.mode = 0o755
+            info.uid = 1000
+            info.gid = 1000
+            info.mtime = int(time.time())
+            tf.addfile(info)
+    return buf.getvalue()
+
+
+def _build_files_tar(entries: list[tuple[str, bytes, int]]) -> bytes:
+    """将 [(arcname, data, mode), ...] 打包为非压缩 tar 字节流，供 Docker Archive API 上传。"""
+    buf = io.BytesIO()
+    now = int(time.time())
+    seen_dirs: set[str] = set()
+    with tarfile.open(fileobj=buf, mode="w") as tf:
+        for arcname, raw, mode in entries:
+            clean = arcname.lstrip("/")
+            parts = clean.split("/")
+            for idx in range(1, len(parts)):
+                parent = "/".join(parts[:idx])
+                if parent and parent not in seen_dirs:
+                    seen_dirs.add(parent)
+                    dinfo = tarfile.TarInfo(name=parent)
+                    dinfo.type = tarfile.DIRTYPE
+                    dinfo.mode = 0o755
+                    dinfo.uid = 1000
+                    dinfo.gid = 1000
+                    dinfo.mtime = now
+                    tf.addfile(dinfo)
+            finfo = tarfile.TarInfo(name=clean)
+            finfo.type = tarfile.REGTYPE
+            finfo.size = len(raw)
+            finfo.mode = mode
+            finfo.uid = 1000
+            finfo.gid = 1000
+            finfo.mtime = now
+            tf.addfile(finfo, io.BytesIO(raw))
+    return buf.getvalue()
+
+
+def _extract_single_file_from_tar(tar_bytes: bytes, *, max_bytes: int) -> tuple[str, bytes]:
+    """从 Docker GET /archive 返回的 tar 中提取单个常规文件，拒绝目录与符号链接。"""
+    try:
+        with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:*") as tf:
+            members = tf.getmembers()
+            if not members:
+                raise SandboxError("导出失败：目标文件不存在")
+            target = members[0]
+            if target.isdir():
+                raise SandboxError("导出路径是目录，请先打包成 zip/tar 或指定具体文件路径")
+            if target.issym() or target.islnk():
+                raise SandboxError("出于安全限制，不允许直接导出符号链接，请导出真实文件")
+            if not target.isfile():
+                raise SandboxError("目标不是常规文件，无法导出")
+            if target.size > max_bytes:
+                raise SandboxError(
+                    f"文件超过导出大小上限（{ext_files.format_size_label(max_bytes)}）"
+                )
+            extracted = tf.extractfile(target)
+            if extracted is None:
+                raise SandboxError("无法读取导出文件内容")
+            data = extracted.read(max_bytes + 1)
+            if len(data) > max_bytes:
+                raise SandboxError(
+                    f"文件超过导出大小上限（{ext_files.format_size_label(max_bytes)}）"
+                )
+            if not data:
+                raise SandboxError("导出文件内容为空")
+            return posixpath.basename(target.name) or "output.bin", data
+    except SandboxError:
+        raise
+    except (tarfile.TarError, OSError, EOFError) as error:
+        raise SandboxError(f"解析导出文件失败：{error}") from error
+
+
+class SandboxManager:
+    """按 conversation_id 维护 Docker 会话沙箱容器池。"""
+
+    def __init__(self) -> None:
+        self._sessions: dict[str, SandboxSession] = {}
+        self._locks: dict[str, asyncio.Lock] = {}
+        self._pool_lock = asyncio.Lock()
+
+    def _conv_lock(self, conversation_id: str) -> asyncio.Lock:
+        lock = self._locks.get(conversation_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._locks[conversation_id] = lock
+        return lock
+
+    def is_configured(self) -> bool:
+        return bool(get_settings().sandbox_docker_url.strip())
+
+    def active_count(self) -> int:
+        return len(self._sessions)
+
+    def _client(self, *, timeout: float = 30.0) -> httpx.AsyncClient:
+        settings = get_settings()
+        return httpx.AsyncClient(**_docker_client_kwargs(settings.sandbox_docker_url, timeout=timeout))
+
+    async def health_status(self) -> dict[str, Any]:
+        settings = get_settings()
+        url = settings.sandbox_docker_url.strip()
+        image = settings.sandbox_image.strip() or "xapi-sandbox:latest"
+        base = {
+            "configured": bool(url),
+            "docker_url": url,
+            "image": image,
+            "reachable": False,
+            "docker_version": "",
+            "image_ready": None,
+            "active_containers": self.active_count(),
+            "max_containers": int(settings.sandbox_max_containers),
+            "memory_mb": int(settings.sandbox_memory_mb),
+            "cpu_cores": float(settings.sandbox_cpu_cores),
+            "idle_ttl_seconds": int(settings.sandbox_idle_ttl_seconds),
+            "error": "",
+        }
+        if not url:
+            return base
+        try:
+            async with self._client(timeout=6.0) as client:
+                ping = await client.get("/_ping")
+                if ping.status_code != 200:
+                    base["error"] = f"Docker 守护进程响应异常：{_extract_docker_error(ping)}"
+                    return base
+                base["reachable"] = True
+                ver = await client.get("/version")
+                if ver.status_code == 200:
+                    with suppress(Exception):
+                        base["docker_version"] = str(ver.json().get("Version") or "")
+                # 尝试检查沙箱镜像是否已构建；若 docker-socket-proxy 禁用 IMAGES=1 会返回 403，此时置 None 不误报
+                img = await client.get(f"/images/{quote(image, safe='')}/json")
+                if img.status_code == 200:
+                    base["image_ready"] = True
+                elif img.status_code == 404:
+                    base["image_ready"] = False
+                    base["error"] = (
+                        f"沙箱镜像 {image} 尚未构建，请在服务器执行：docker build -f Dockerfile.sandbox -t {image} ."
+                    )
+                else:
+                    base["image_ready"] = None
+        except Exception as error:  # noqa: BLE001
+            base["error"] = f"无法连接 Docker API：{error}"
+        return base
+
+    async def _destroy_container(self, container_id: str) -> None:
+        if not container_id or not self.is_configured():
+            return
+        with suppress(Exception):
+            async with self._client(timeout=15.0) as client:
+                await client.delete(f"/containers/{container_id}", params={"force": "true"})
+
+    async def _is_container_running(self, container_id: str) -> bool:
+        try:
+            async with self._client(timeout=8.0) as client:
+                resp = await client.get(f"/containers/{container_id}/json")
+                if resp.status_code != 200:
+                    return False
+                state = resp.json().get("State") or {}
+                return bool(state.get("Running"))
+        except Exception:  # noqa: BLE001
+            return False
+
+    async def _create_container(
+        self,
+        *,
+        conversation_id: str,
+        admin_id: int,
+        allow_network: bool,
+    ) -> SandboxSession:
+        settings = get_settings()
+        image = settings.sandbox_image.strip() or "xapi-sandbox:latest"
+        memory_bytes = max(128, int(settings.sandbox_memory_mb)) * 1024 * 1024
+        nano_cpus = max(100_000_000, int(float(settings.sandbox_cpu_cores) * 1_000_000_000))
+        pids_limit = max(16, int(settings.sandbox_pids_limit))
+        safe_conv = "".join(ch for ch in conversation_id.lower() if ch.isalnum())[:12] or "conv"
+        container_name = f"xapi-sbx-{safe_conv}-{secrets.token_hex(3)}"
+
+        create_body: dict[str, Any] = {
+            "Image": image,
+            "Cmd": ["sleep", "infinity"],
+            "User": "1000:1000",
+            "WorkingDir": SANDBOX_DEFAULT_WORKDIR,
+            "Env": [
+                "HOME=/workspace",
+                "LANG=C.UTF-8",
+                "LC_ALL=C.UTF-8",
+                "PYTHONDONTWRITEBYTECODE=1",
+                "PYTHONUNBUFFERED=1",
+            ],
+            "Labels": {
+                SANDBOX_LABEL_KEY: SANDBOX_LABEL_VALUE,
+                "xapi.conversation_id": conversation_id[:64],
+                "xapi.admin_id": str(admin_id),
+            },
+            "HostConfig": {
+                "AutoRemove": True,
+                "ReadonlyRootfs": True,
+                "CapDrop": ["ALL"],
+                "SecurityOpt": ["no-new-privileges:true"],
+                "NetworkMode": "bridge" if allow_network else "none",
+                "Memory": memory_bytes,
+                "MemorySwap": memory_bytes,
+                "NanoCpus": nano_cpus,
+                "PidsLimit": pids_limit,
+                "Tmpfs": {
+                    "/workspace": "rw,nosuid,nodev,size=1024m,uid=1000,gid=1000",
+                    "/tmp": "rw,noexec,nosuid,nodev,size=256m,uid=1000,gid=1000",
+                },
+            },
+        }
+
+        async with self._client(timeout=30.0) as client:
+            resp = await client.post(
+                "/containers/create",
+                params={"name": container_name},
+                json=create_body,
+            )
+            if resp.status_code == 404:
+                raise SandboxError(
+                    f"沙箱镜像 {image} 不存在，请在服务器执行：docker build -f Dockerfile.sandbox -t {image} ."
+                )
+            if resp.status_code not in (200, 201):
+                raise SandboxError(f"创建沙箱容器失败：{_extract_docker_error(resp)}")
+            container_id = str(resp.json().get("Id") or "").strip()
+            if not container_id:
+                raise SandboxError("Docker 未返回容器 ID")
+
+            start_resp = await client.post(f"/containers/{container_id}/start")
+            if start_resp.status_code not in (200, 204, 304):
+                await self._destroy_container(container_id)
+                raise SandboxError(f"启动沙箱容器失败：{_extract_docker_error(start_resp)}")
+
+            # tmpfs 挂载会覆盖镜像内的空目录，启动后立即用 Archive API 创建标准工作子目录
+            init_tar = _build_workspace_init_tar()
+            put_resp = await client.put(
+                f"/containers/{container_id}/archive",
+                params={"path": SANDBOX_WORKSPACE},
+                content=init_tar,
+                headers={"Content-Type": "application/x-tar"},
+            )
+            if put_resp.status_code not in (200, 201, 204):
+                await self._destroy_container(container_id)
+                raise SandboxError(f"初始化沙箱工作区失败：{_extract_docker_error(put_resp)}")
+
+        now = time.monotonic()
+        return SandboxSession(
+            conversation_id=conversation_id,
+            admin_id=admin_id,
+            container_id=container_id,
+            container_name=container_name,
+            allow_network=allow_network,
+            created_at=now,
+            last_used_at=now,
+        )
+
+    async def _evict_if_full(self, exclude_conversation_id: str) -> None:
+        settings = get_settings()
+        cap = max(1, int(settings.sandbox_max_containers))
+        victim: SandboxSession | None = None
+        async with self._pool_lock:
+            if len(self._sessions) < cap:
+                return
+            candidates = [
+                sess for cid, sess in self._sessions.items() if cid != exclude_conversation_id
+            ]
+            if not candidates:
+                return
+            victim = min(candidates, key=lambda item: item.last_used_at)
+            self._sessions.pop(victim.conversation_id, None)
+        if victim is not None:
+            await self._destroy_container(victim.container_id)
+
+    async def _ensure_session(
+        self,
+        *,
+        conversation_id: str,
+        admin_id: int,
+        allow_network: bool,
+    ) -> SandboxSession:
+        existing = self._sessions.get(conversation_id)
+        if existing is not None:
+            if existing.allow_network == allow_network and await self._is_container_running(
+                existing.container_id
+            ):
+                existing.last_used_at = time.monotonic()
+                return existing
+            # 配置变更或容器意外退出，先回收再重建
+            async with self._pool_lock:
+                self._sessions.pop(conversation_id, None)
+            await self._destroy_container(existing.container_id)
+
+        await self._evict_if_full(conversation_id)
+        session = await self._create_container(
+            conversation_id=conversation_id,
+            admin_id=admin_id,
+            allow_network=allow_network,
+        )
+        async with self._pool_lock:
+            self._sessions[conversation_id] = session
+        return session
+
+    def _collect_attachment_sync_entries(
+        self,
+        db: Session,
+        *,
+        admin_id: int,
+        conversation_id: str,
+        already_synced: dict[str, str],
+    ) -> tuple[list[tuple[str, bytes, int]], dict[str, str]]:
+        """收集尚未同步进沙箱的新附件，返回 (tar entries, updated mapping)。"""
+        items = list_conversation_attachments(db, admin_id, conversation_id, limit=50)
+        mapping = dict(already_synced)
+        used_names = {posixpath.basename(p) for p in mapping.values()}
+        entries: list[tuple[str, bytes, int]] = []
+        changed = False
+
+        for item in items:
+            att_id = str(item.get("id") or "")
+            if not att_id or att_id in mapping:
+                continue
+            row = db.get(AssistantAttachment, att_id)
+            if row is None:
+                continue
+            local = resolve_attachment_local_path(db, row)
+            if local is None or not local.is_file():
+                continue
+            try:
+                size = local.stat().st_size
+                if size <= 0 or size > MAX_SYNC_ATTACHMENT_BYTES:
+                    continue
+                raw = local.read_bytes()
+            except OSError:
+                continue
+
+            safe_name = ext_files.sanitize_filename(row.filename, fallback=f"{att_id[:8]}.bin")
+            if safe_name in used_names:
+                stem = Path(safe_name).stem
+                suffix = Path(safe_name).suffix
+                safe_name = f"{stem}_{att_id[:6]}{suffix}"
+            used_names.add(safe_name)
+            container_path = f"{SANDBOX_WORKSPACE}/inputs/{safe_name}"
+            mapping[att_id] = container_path
+            entries.append((f"inputs/{safe_name}", raw, 0o644))
+            changed = True
+
+        if changed:
+            manifest = [
+                {
+                    "attachment_id": item["id"],
+                    "filename": item.get("filename"),
+                    "content_type": item.get("content_type"),
+                    "size_bytes": item.get("size_bytes"),
+                    "path": mapping.get(item["id"], ""),
+                }
+                for item in items
+                if item.get("id") in mapping
+            ]
+            entries.append(
+                (
+                    "inputs/_manifest.json",
+                    json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8"),
+                    0o644,
+                )
+            )
+        return entries, mapping
+
+    def _collect_skill_sync_entries(
+        self,
+        db: Session,
+        *,
+        allowed_skill_slugs: set[str],
+        already_synced: set[str],
+    ) -> tuple[list[tuple[str, bytes, int]], set[str], list[str]]:
+        """收集用户新披露的 Skills 文件与已取消披露的 Skill slug 列表。"""
+        to_add = sorted(allowed_skill_slugs - already_synced)
+        to_remove = sorted(already_synced - allowed_skill_slugs)
+        entries: list[tuple[str, bytes, int]] = []
+        added: set[str] = set()
+        if to_add:
+            rows = db.scalars(select(Skill).where(Skill.slug.in_(to_add))).all()
+            for skill in rows:
+                slug = skill.slug
+                files = list_skill_files(skill)
+                total_bytes = 0
+                skill_entries: list[tuple[str, bytes, int]] = []
+                for fitem in files[:40]:
+                    rel = str(fitem.get("path") or "").strip().lstrip("/")
+                    if not rel or ".." in rel.split("/"):
+                        continue
+                    try:
+                        raw, _media_type = read_skill_file(skill, rel)
+                    except Exception:  # noqa: BLE001
+                        continue
+                    if total_bytes + len(raw) > MAX_SYNC_SKILL_BYTES:
+                        break
+                    total_bytes += len(raw)
+                    skill_entries.append((f"skills/{slug}/{rel}", raw, 0o444))
+                if skill_entries:
+                    entries.extend(skill_entries)
+                    added.add(slug)
+        return entries, added, to_remove
+
+    async def _put_archive(self, container_id: str, entries: list[tuple[str, bytes, int]]) -> None:
+        if not entries:
+            return
+        tar_bytes = await asyncio.to_thread(_build_files_tar, entries)
+        async with self._client(timeout=60.0) as client:
+            resp = await client.put(
+                f"/containers/{container_id}/archive",
+                params={"path": SANDBOX_WORKSPACE},
+                content=tar_bytes,
+                headers={"Content-Type": "application/x-tar"},
+            )
+            if resp.status_code not in (200, 201, 204):
+                raise SandboxError(f"同步文件到沙箱失败：{_extract_docker_error(resp)}")
+
+    async def _raw_exec(
+        self,
+        container_id: str,
+        *,
+        cmd: list[str],
+        workdir: str = SANDBOX_DEFAULT_WORKDIR,
+        timeout_seconds: int = 60,
+    ) -> tuple[int, str, str, bool, bool]:
+        """在指定容器内执行命令，返回 (exit_code, stdout, stderr, truncated, timed_out)。"""
+        async with self._client(timeout=float(timeout_seconds) + 15.0) as client:
+            create_resp = await client.post(
+                f"/containers/{container_id}/exec",
+                json={
+                    "AttachStdout": True,
+                    "AttachStderr": True,
+                    "Tty": False,
+                    "User": "1000:1000",
+                    "WorkingDir": workdir,
+                    "Cmd": cmd,
+                },
+            )
+            if create_resp.status_code not in (200, 201):
+                raise SandboxError(f"创建沙箱命令失败：{_extract_docker_error(create_resp)}")
+            exec_id = str(create_resp.json().get("Id") or "").strip()
+            if not exec_id:
+                raise SandboxError("Docker 未返回 exec ID")
+
+            timed_out = False
+            raw_chunks = bytearray()
+            max_raw = MAX_CAPTURED_STREAM_BYTES * 2 + 4096
+
+            async def _run_stream() -> None:
+                async with client.stream(
+                    "POST",
+                    f"/exec/{exec_id}/start",
+                    json={"Detach": False, "Tty": False},
+                    headers={"Content-Type": "application/json"},
+                ) as stream_resp:
+                    if stream_resp.status_code not in (200, 201):
+                        body = await stream_resp.aread()
+                        raise SandboxError(
+                            f"启动沙箱命令失败：HTTP {stream_resp.status_code} {body[:200].decode('utf-8', errors='replace')}"
+                        )
+                    async for chunk in stream_resp.aiter_bytes():
+                        if len(raw_chunks) < max_raw:
+                            raw_chunks.extend(chunk[: max_raw - len(raw_chunks)])
+
+            try:
+                await asyncio.wait_for(_run_stream(), timeout=float(timeout_seconds))
+            except TimeoutError:
+                timed_out = True
+
+            stdout, stderr, truncated = demux_docker_stream(bytes(raw_chunks))
+            if timed_out:
+                return 124, stdout, stderr, truncated, True
+
+            inspect_resp = await client.get(f"/exec/{exec_id}/json")
+            exit_code = 0
+            if inspect_resp.status_code == 200:
+                with suppress(Exception):
+                    raw_code = inspect_resp.json().get("ExitCode")
+                    if isinstance(raw_code, int):
+                        exit_code = raw_code
+            return exit_code, stdout, stderr, truncated, False
+
+    async def exec_command(
+        self,
+        db_factory: Callable[[], Session],
+        *,
+        conversation_id: str,
+        admin_id: int,
+        command: str,
+        workdir: str = SANDBOX_DEFAULT_WORKDIR,
+        timeout_seconds: int = 60,
+        allow_network: bool = False,
+        allowed_skill_slugs: set[str] | None = None,
+        on_progress: ProgressCallback | None = None,
+    ) -> dict[str, Any]:
+        if not self.is_configured():
+            raise SandboxError("服务端尚未配置 SANDBOX_DOCKER_URL，沙箱终端不可用")
+        cmd_text = (command or "").strip()
+        if not cmd_text:
+            raise SandboxError("请提供要执行的 command 命令")
+        norm_workdir = normalize_sandbox_path(workdir, default=SANDBOX_DEFAULT_WORKDIR)
+        settings = get_settings()
+        max_timeout = max(30, min(int(settings.sandbox_exec_timeout_seconds), 300))
+        clamped_timeout = max(5, min(int(timeout_seconds or 60), max_timeout))
+
+        lock = self._conv_lock(conversation_id)
+        started = time.perf_counter()
+        async with lock:
+            if on_progress is not None:
+                await on_progress({"message": "准备沙箱环境…"})
+            sess = await self._ensure_session(
+                conversation_id=conversation_id,
+                admin_id=admin_id,
+                allow_network=allow_network,
+            )
+
+            # 同步会话附件 + 用户显式披露的 Skills
+            def _load_sync_payload() -> tuple[
+                list[tuple[str, bytes, int]],
+                dict[str, str],
+                list[tuple[str, bytes, int]],
+                set[str],
+                list[str],
+            ]:
+                db = db_factory()
+                try:
+                    att_entries, updated_map = self._collect_attachment_sync_entries(
+                        db,
+                        admin_id=admin_id,
+                        conversation_id=conversation_id,
+                        already_synced=sess.synced_attachments,
+                    )
+                    skill_entries, added_skills, removed_skills = self._collect_skill_sync_entries(
+                        db,
+                        allowed_skill_slugs=allowed_skill_slugs or set(),
+                        already_synced=sess.synced_skills,
+                    )
+                    return att_entries, updated_map, skill_entries, added_skills, removed_skills
+                finally:
+                    db.close()
+
+            att_entries, updated_map, skill_entries, added_skills, removed_skills = (
+                await asyncio.to_thread(_load_sync_payload)
+            )
+            if removed_skills:
+                rm_targets = " ".join(
+                    f"{SANDBOX_WORKSPACE}/skills/{slug}"
+                    for slug in removed_skills
+                    if slug and "/" not in slug and ".." not in slug
+                )
+                if rm_targets:
+                    with suppress(Exception):
+                        await self._raw_exec(
+                            sess.container_id,
+                            cmd=["/bin/bash", "-lc", f"rm -rf -- {rm_targets}"],
+                            workdir=SANDBOX_WORKSPACE,
+                            timeout_seconds=10,
+                        )
+                sess.synced_skills -= set(removed_skills)
+
+            combined_entries = [*att_entries, *skill_entries]
+            if combined_entries:
+                if on_progress is not None:
+                    await on_progress({"message": f"同步 {len(combined_entries)} 个文件到沙箱…"})
+                await self._put_archive(sess.container_id, combined_entries)
+                sess.synced_attachments = updated_map
+                sess.synced_skills |= added_skills
+
+            if on_progress is not None:
+                await on_progress({"message": f"执行命令：{cmd_text[:60]}"})
+
+            exit_code, stdout, stderr, truncated, timed_out = await self._raw_exec(
+                sess.container_id,
+                cmd=["/bin/bash", "-lc", cmd_text],
+                workdir=norm_workdir,
+                timeout_seconds=clamped_timeout,
+            )
+            sess.last_used_at = time.monotonic()
+
+            if timed_out:
+                # 超时后杀掉可能残留的后台子进程，避免占满 PID 配额
+                with suppress(Exception):
+                    await self._raw_exec(
+                        sess.container_id,
+                        cmd=["/bin/bash", "-lc", "pkill -9 -u 1000 -f -v 'sleep infinity' 2>/dev/null || true"],
+                        workdir=SANDBOX_WORKSPACE,
+                        timeout_seconds=5,
+                    )
+
+        duration_ms = int((time.perf_counter() - started) * 1000)
+        return {
+            "command": cmd_text,
+            "workdir": norm_workdir,
+            "exit_code": exit_code,
+            "stdout": stdout,
+            "stderr": stderr,
+            "truncated": truncated,
+            "timed_out": timed_out,
+            "duration_ms": duration_ms,
+            "container_id": sess.container_id[:12],
+            "network_enabled": sess.allow_network,
+            "inputs": dict(sess.synced_attachments),
+        }
+
+    async def export_file(
+        self,
+        db_factory: Callable[[], Session],
+        *,
+        conversation_id: str,
+        admin_id: int,
+        path: str,
+        filename: str = "",
+    ) -> dict[str, Any]:
+        if not self.is_configured():
+            raise SandboxError("服务端尚未配置 SANDBOX_DOCKER_URL，沙箱终端不可用")
+        norm_path = normalize_sandbox_path(path, default="")
+        if norm_path == SANDBOX_WORKSPACE:
+            raise SandboxError("请指定要导出的具体文件路径（例如 /workspace/outputs/result.wav）")
+
+        lock = self._conv_lock(conversation_id)
+        async with lock:
+            sess = self._sessions.get(conversation_id)
+            if sess is None or not await self._is_container_running(sess.container_id):
+                raise SandboxError("当前会话尚未启动沙箱容器或容器已空闲回收，请先用 sandbox_exec 生成文件")
+
+            settings = get_settings()
+            max_bytes = max(1024 * 1024, int(settings.sandbox_max_export_bytes))
+            async with self._client(timeout=60.0) as client:
+                resp = await client.get(
+                    f"/containers/{sess.container_id}/archive",
+                    params={"path": norm_path},
+                )
+                if resp.status_code == 404:
+                    raise SandboxError(f"沙箱中不存在该文件：{norm_path}")
+                if resp.status_code != 200:
+                    raise SandboxError(f"从沙箱读取文件失败：{_extract_docker_error(resp)}")
+                tar_bytes = resp.content
+            sess.last_used_at = time.monotonic()
+
+        extracted_name, raw = await asyncio.to_thread(
+            _extract_single_file_from_tar, tar_bytes, max_bytes=max_bytes
+        )
+        final_name = ext_files.sanitize_filename(filename or extracted_name, fallback="sandbox_output.bin")
+        guessed_mime, _ = mimetypes.guess_type(final_name)
+        content_type = ext_files.normalize_content_type(guessed_mime or "application/octet-stream")
+        sha256_hex = hashlib.sha256(raw).hexdigest()
+
+        def _persist() -> dict[str, Any]:
+            db = db_factory()
+            try:
+                att_id = secrets.token_hex(16)
+                dest = attachment_file_path(att_id)
+                dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                dest.write_bytes(raw)
+                row = AssistantAttachment(
+                    id=att_id,
+                    admin_id=admin_id,
+                    conversation_id=conversation_id,
+                    filename=final_name,
+                    content_type=content_type,
+                    size_bytes=len(raw),
+                    sha256=sha256_hex,
+                    source="artifact",
+                    meta_json=json.dumps({"sandbox_path": norm_path}, ensure_ascii=False),
+                    expires_at=utcnow() + ATTACHMENT_TTL,
+                )
+                db.add(row)
+                db.commit()
+                return attachment_payload(row)
+            except Exception:
+                db.rollback()
+                raise
+            finally:
+                db.close()
+
+        info = await asyncio.to_thread(_persist)
+        # 避免下一次 exec 时把刚导出的产物又重复塞回 inputs/
+        if sess is not None:
+            sess.synced_attachments[info["id"]] = norm_path
+        return {
+            "attachment_id": info["id"],
+            "filename": info["filename"],
+            "content_type": info["content_type"],
+            "size_bytes": info["size_bytes"],
+            "size_label": info["size_label"],
+            "download_url": info["download_url"],
+            "sandbox_path": norm_path,
+            "artifacts": [
+                {
+                    "artifact_id": info["id"],
+                    "attachment_id": info["id"],
+                    "filename": info["filename"],
+                    "content_type": info["content_type"],
+                    "size_bytes": info["size_bytes"],
+                    "download_url": info["download_url"],
+                    "expires_at": info["expires_at"],
+                }
+            ],
+        }
+
+    async def reset_session(self, conversation_id: str) -> bool:
+        lock = self._conv_lock(conversation_id)
+        async with lock:
+            async with self._pool_lock:
+                sess = self._sessions.pop(conversation_id, None)
+            if sess is None:
+                return False
+            await self._destroy_container(sess.container_id)
+            return True
+
+    async def cleanup_orphans(self) -> int:
+        """启动时按标签清理异常退出残留的沙箱容器。"""
+        if not self.is_configured():
+            return 0
+        removed = 0
+        try:
+            filters = json.dumps({"label": [f"{SANDBOX_LABEL_KEY}={SANDBOX_LABEL_VALUE}"]})
+            async with self._client(timeout=15.0) as client:
+                resp = await client.get("/containers/json", params={"all": "true", "filters": filters})
+                if resp.status_code != 200:
+                    return 0
+                items = resp.json()
+                if not isinstance(items, list):
+                    return 0
+                for item in items:
+                    cid = str(item.get("Id") or "").strip()
+                    if not cid:
+                        continue
+                    del_resp = await client.delete(f"/containers/{cid}", params={"force": "true"})
+                    if del_resp.status_code in (200, 204, 404):
+                        removed += 1
+        except Exception:  # noqa: BLE001
+            return removed
+        return removed
+
+    async def reap_idle(self) -> int:
+        settings = get_settings()
+        ttl = max(60, int(settings.sandbox_idle_ttl_seconds))
+        now = time.monotonic()
+        expired: list[SandboxSession] = []
+        async with self._pool_lock:
+            for cid, sess in list(self._sessions.items()):
+                if now - sess.last_used_at >= ttl:
+                    expired.append(self._sessions.pop(cid))
+        for sess in expired:
+            await self._destroy_container(sess.container_id)
+        return len(expired)
+
+    async def reap_loop(self) -> None:
+        while True:
+            await asyncio.sleep(60)
+            with suppress(Exception):
+                await self.reap_idle()
+
+    async def shutdown(self) -> None:
+        async with self._pool_lock:
+            sessions = list(self._sessions.values())
+            self._sessions.clear()
+        for sess in sessions:
+            await self._destroy_container(sess.container_id)
+
+
+sandbox_manager = SandboxManager()
