@@ -10,7 +10,7 @@ import {
   type ReferenceLabels,
   type ReferenceQuery,
 } from '../lib/api'
-import { useCan } from '../lib/session'
+import { useCan, useSession } from '../lib/session'
 import { notifyBad, notifyOk } from '../lib/toast'
 import { cn, errorMessage } from '../lib/utils'
 import { Pagination } from './Pagination'
@@ -335,28 +335,43 @@ export function ReferencePickerDialog({
   onClose: () => void
   onPick: (item: ReferenceItem) => Promise<void> | void
 }) {
-  const [kind, setKind] = useState<ReferenceKind>(initialKind)
+  const { can } = useSession()
+  const visibleKinds = KINDS.filter((option) => can(`mcp_${option.value}s:view`))
+  const [kind, setKind] = useState<ReferenceKind>(() =>
+    visibleKinds.some((item) => item.value === initialKind)
+      ? initialKind
+      : (visibleKinds[0]?.value ?? initialKind),
+  )
+  const activeKind = visibleKinds.some((item) => item.value === kind)
+    ? kind
+    : (visibleKinds[0]?.value ?? null)
   return (
     <Dialog title={title} onClose={onClose} className="max-w-7xl">
       <div className="space-y-4">
-        <div className="flex flex-wrap gap-1.5">
-          {KINDS.map((option) => (
-            <button
-              key={option.value}
-              type="button"
-              onClick={() => setKind(option.value)}
-              className={cn(
-                'rounded-full border px-3 py-1 text-xs transition',
-                kind === option.value
-                  ? 'border-signal/50 bg-signal/15 text-signal'
-                  : 'border-line text-mist hover:text-paper',
-              )}
-            >
-              {option.label}
-            </button>
-          ))}
-        </div>
-        <ReferenceGallery key={kind} kind={kind} onPick={onPick} compact />
+        {visibleKinds.length ? (
+          <>
+            <div className="flex flex-wrap gap-1.5">
+              {visibleKinds.map((option) => (
+                <button
+                  key={option.value}
+                  type="button"
+                  onClick={() => setKind(option.value)}
+                  className={cn(
+                    'rounded-full border px-3 py-1 text-xs transition',
+                    activeKind === option.value
+                      ? 'border-signal/50 bg-signal/15 text-signal'
+                      : 'border-line text-mist hover:text-paper',
+                  )}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+            {activeKind ? <ReferenceGallery key={activeKind} kind={activeKind} onPick={onPick} compact /> : null}
+          </>
+        ) : (
+          <div className="py-8 text-center text-sm text-mist">当前账号没有可用的参考图库权限。</div>
+        )}
       </div>
     </Dialog>
   )

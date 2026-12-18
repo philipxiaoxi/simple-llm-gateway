@@ -103,11 +103,16 @@ ROUTE_ANY_CODES: dict[tuple[str, str], tuple[str, ...]] = {
     ("GET", "/api/admin/accounts"): (
         "accounts:view",
         "benchmark:view",
+        "benchmark_groups:view",
         "benchmark_groups:manage",
         "logs:view",
         "keys:view",
         "skills:analysis",
         "info:ai_settings",
+    ),
+    ("GET", "/api/admin/agents"): (
+        "agents:view",
+        "keys:view",
     ),
     ("GET", "/api/admin/keys"): (
         "keys:view",
@@ -116,6 +121,28 @@ ROUTE_ANY_CODES: dict[tuple[str, str], tuple[str, ...]] = {
     ("GET", "/api/admin/mcp/keys"): (
         "mcp_keys:view",
         "mcp_knowledge:view",
+        "mcp_calls:view",
+    ),
+    ("GET", "/api/admin/voice/polish-accounts"): (
+        "voice:view",
+        "generation:settings",
+    ),
+    ("POST", "/api/admin/generation/prompt-optimize"): (
+        "generation:settings",
+        "image_gen:task_create",
+        "video_gen:task_create",
+    ),
+    ("GET", "/api/admin/skills"): (
+        "skills:view",
+        "skill_bundles:manage",
+    ),
+    ("GET", "/api/admin/public-gate"): (
+        "public_gate:view",
+        "public_gate:update",
+    ),
+    ("GET", "/api/admin/public-gate/sessions"): (
+        "public_gate:view",
+        "public_gate:update",
     ),
     ("POST", "/api/admin/info/sources/preview"): (
         "info:preview",
@@ -516,8 +543,22 @@ def permissions_for_admin(db: Session, admin: Admin) -> set[str]:
     return permissions
 
 
+# 写/配置类权限自动隐含同模块的只读查看权限，避免只授配置权限时进入对应页面触发 403 或重定向循环
+IMPLIED_VIEW_BY: dict[str, tuple[str, ...]] = {
+    "mcp_external:view": ("mcp_external:manage",),
+    "mcp_pexafy:view": ("mcp_pexafy:configure",),
+    "mcp_deepseek:view": ("mcp_deepseek:configure",),
+}
+
+
 def has_permission(permissions: set[str], code: str) -> bool:
     if WILDCARD in permissions or code in permissions:
+        return True
+    resource, _, _action = code.partition(":")
+    if resource and f"{resource}:*" in permissions:
+        return True
+    implied_sources = IMPLIED_VIEW_BY.get(code)
+    if implied_sources and any(has_permission(permissions, src) for src in implied_sources):
         return True
     if code == "mcp_catalog:view":
         return any(has_permission(permissions, item) for item in MCP_PLAZA_GRANTS)

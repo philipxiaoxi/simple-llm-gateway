@@ -91,3 +91,63 @@ def test_user_cannot_save_forbidden_or_change_default(client: TestClient, auth_h
     visible = client.get("/api/admin/settings/nav-tabs", headers=reader)
     assert visible.status_code == 200
     assert visible.json()["effective_paths"] == ["/logs"]
+
+
+def test_restricted_roles_get_accessible_fallback_tabs_and_consistent_home(
+    client: TestClient, auth_headers: dict[str, str]
+) -> None:
+    content_role = _create_role(
+        client, auth_headers, "内容运营", ["info:view", "image_gen:view", "video_gen:view"]
+    )
+    _create_user(client, auth_headers, "content-op", content_role["id"])
+    content_login = client.post("/api/admin/login", json={"username": "content-op", "password": PASSWORD})
+    assert content_login.status_code == 200
+    assert content_login.json()["home_path"] == "/info"
+
+    content_headers = {"Authorization": f"Bearer {content_login.json()['token']}"}
+    tabs = client.get("/api/admin/me/nav-tabs", headers=content_headers).json()
+    assert tabs["effective_paths"] == ["/info", "/image-gen", "/video-gen"]
+    assert tabs["home_path"] == "/info"
+
+    bundles_role = _create_role(client, auth_headers, "仅组合包", ["skill_bundles:view"])
+    _create_user(client, auth_headers, "bundle-only", bundles_role["id"])
+    bundle_headers = _login(client, "bundle-only", PASSWORD)
+    bundle_tabs = client.get("/api/admin/me/nav-tabs", headers=bundle_headers).json()
+    assert bundle_tabs["effective_paths"] == ["/skills/bundles"]
+    assert bundle_tabs["home_path"] == "/skills/bundles"
+
+    empty_role = _create_role(client, auth_headers, "空权限", [])
+    _create_user(client, auth_headers, "empty-user", empty_role["id"])
+    empty_headers = _login(client, "empty-user", PASSWORD)
+    empty_tabs = client.get("/api/admin/me/nav-tabs", headers=empty_headers).json()
+    assert empty_tabs["effective_paths"] == []
+    assert empty_tabs["home_path"] is None
+
+
+def test_revoked_custom_tabs_filter_and_fallback_and_legacy_alias(
+    client: TestClient, auth_headers: dict[str, str]
+) -> None:
+    role = _create_role(client, auth_headers, "待回收角色", ["accounts:view", "logs:view", "info:view"])
+    _create_user(client, auth_headers, "revoke-tabs-user", role["id"])
+    headers = _login(client, "revoke-tabs-user", PASSWORD)
+
+    assert client.put(
+        "/api/admin/me/nav-tabs", headers=headers, json={"paths": ["/accounts", "/logs"]}
+    ).status_code == 200
+
+    # 回收 accounts:view 与 logs:view，只保留 info:view
+    assert client.patch(
+        f"/api/admin/roles/{role['id']}", headers=auth_headers, json={"permissions": ["info:view"]}
+    ).status_code == 200
+
+    after = client.get("/api/admin/me/nav-tabs", headers=headers).json()
+    assert after["custom_paths"] == []
+    assert after["effective_paths"] == ["/info"]
+    assert after["home_path"] == "/info"
+
+    # 旧路径 /mcp-plaza/docs 自动兼容映射到 /mcp-plaza/keys
+    migrated = client.put(
+        "/api/admin/me/nav-tabs", headers=auth_headers, json={"paths": ["/mcp-plaza/docs", "/logs"]}
+    )
+    assert migrated.status_code == 200, migrated.text
+    assert migrated.json()["effective_paths"] == ["/mcp-plaza/keys", "/logs"]

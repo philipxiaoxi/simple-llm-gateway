@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState, type FormEvent } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { ShieldCheck } from 'lucide-react'
@@ -18,6 +19,7 @@ import { errorMessage } from '../lib/utils'
 
 export function LoginPage() {
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
   const [searchParams] = useSearchParams()
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
@@ -77,6 +79,7 @@ export function LoginPage() {
     setError('')
     try {
       const result = await api.login(username, password)
+      queryClient.clear()
       setToken(result.token)
       clearOidcAutoGuards()
       track('session_start')

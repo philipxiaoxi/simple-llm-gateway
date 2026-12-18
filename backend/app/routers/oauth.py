@@ -8,6 +8,7 @@ from app.deps import get_current_admin
 from app.models import Admin, UpstreamAccount
 from app.providers import get_provider
 from app.schemas import OauthCallbackComplete
+from app.services.permission_guard import require_admin_permission
 from app.services import gemini_oauth
 from app.services.grok_oauth import build_authorize_url, complete_oauth_from_paste, exchange_code, is_loopback_redirect
 
@@ -18,7 +19,10 @@ def oauth_flow(provider_id: str) -> str:
     return "google" if provider_id == "antigravity" else "xai"
 
 
-@router.get("/api/admin/accounts/{account_id}/oauth/start")
+@router.get(
+    "/api/admin/accounts/{account_id}/oauth/start",
+    dependencies=[Depends(require_admin_permission)],
+)
 def oauth_start(
     account_id: int,
     db: Session = Depends(get_db),

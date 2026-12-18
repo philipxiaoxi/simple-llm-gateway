@@ -70,7 +70,7 @@ export function McpDiagramDetailPage() {
   const diagramToken = useQuery({
     queryKey: ['mcp-diagram-token', siteId],
     queryFn: () => api.revealMcpDiagramToken(siteId),
-    enabled: Boolean(diagram.data && diagram.data.access_mode === 'token' && diagram.data.has_token),
+    enabled: Boolean(canToken && diagram.data && diagram.data.access_mode === 'token' && diagram.data.has_token),
   })
 
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ['mcp-diagram', siteId] })

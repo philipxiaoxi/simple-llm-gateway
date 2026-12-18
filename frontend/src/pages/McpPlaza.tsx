@@ -28,6 +28,12 @@ const tabs = [
 
 const APP_PATH_PERMS: { prefix: string; perm: string }[] = [
   { prefix: '/mcp-plaza/pexafy', perm: 'mcp_pexafy:view' },
+  { prefix: '/mcp-plaza/deepseek-web', perm: 'mcp_deepseek:view' },
+  { prefix: '/mcp-plaza/deepseek-asr', perm: 'mcp_deepseek:view' },
+  { prefix: '/mcp-plaza/deepseek-tts', perm: 'mcp_deepseek:view' },
+  { prefix: '/mcp-plaza/deepseek-ocr', perm: 'mcp_deepseek:view' },
+  { prefix: '/mcp-plaza/external', perm: 'mcp_external:view' },
+  { prefix: '/mcp-plaza/calls', perm: 'mcp_calls:view' },
   { prefix: '/mcp-plaza/knowledge', perm: 'mcp_knowledge:view' },
   { prefix: '/mcp-plaza/docparse', perm: 'mcp_docparse:view' },
   { prefix: '/mcp-plaza/sites', perm: 'mcp_sites:view' },

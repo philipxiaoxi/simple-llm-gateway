@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ShieldCheck, UserCheck } from 'lucide-react'
@@ -10,6 +11,7 @@ import { errorMessage } from '../lib/utils'
 
 export function OidcBindPage() {
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
   const [pending, setPending] = useState<OidcBindPending | null>(null)
   const [loadingPending, setLoadingPending] = useState(true)
   const [pendingError, setPendingError] = useState('')
@@ -51,6 +53,7 @@ export function OidcBindPage() {
     setSubmitError('')
     try {
       const result = await api.oidcBind(username.trim(), password)
+      queryClient.clear()
       setToken(result.token)
       clearOidcAutoGuards()
       track('session_start')

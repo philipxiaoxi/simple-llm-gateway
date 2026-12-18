@@ -381,7 +381,7 @@ def catalog(db: Session, *, include_offline: bool = False, allowed: set[str] | N
         rows.append({
             "capability_id": cid, "name": service.name, "description": manifest["description"],
             "category": "external", "version": manifest["version"], "status": "enabled" if is_online else "offline",
-            "source": "external", "admin_path": "", "icon": "", "permissions": [], "input_schema": {}, "tools": tools,
+            "source": "external", "admin_path": "", "icon": "", "permissions": ["mcp_external:view", "mcp_external:manage"], "input_schema": {}, "tools": tools,
             "integration": {"notes": notes, "rest_endpoints": rest_endpoints},
         })
     return rows

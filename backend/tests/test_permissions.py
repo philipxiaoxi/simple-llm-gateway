@@ -399,3 +399,95 @@ def test_mcp_catalog_plaza_scope_follows_capability_permissions(
         for row in client.get("/api/admin/mcp/catalog?scope=plaza", headers=cap_reader).json()["items"]
     }
     assert {"info", "image_gen", "video_gen"} <= cap_plaza
+
+
+def _has_permission_dep(route: APIRoute) -> bool:
+    stack = [route.dependant]
+    seen: set[int] = set()
+    while stack:
+        dependant = stack.pop()
+        if id(dependant) in seen:
+            continue
+        seen.add(id(dependant))
+        call = getattr(dependant, "call", None)
+        name = getattr(call, "__name__", "") if call is not None else ""
+        module = getattr(call, "__module__", "") if call is not None else ""
+        if name == "require_admin_permission" or (
+            module == "app.services.permission_guard" and name == "dependency"
+        ):
+            return True
+        stack.extend(dependant.dependencies)
+    return False
+
+
+def test_every_admin_route_has_permission_guard_attached() -> None:
+    from app.main import app
+
+    unguarded: list[tuple[str, str]] = []
+    for route in app.routes:
+        if not isinstance(route, APIRoute) or not route.path.startswith("/api/admin"):
+            continue
+        if not _has_admin_dep(route):
+            continue
+        if route.path in EXEMPT_PATHS or route.path.startswith(KIND_AWARE_PREFIX):
+            continue
+        if not _has_permission_dep(route):
+            for method in sorted(route.methods - {"HEAD"}):
+                unguarded.append((method, route.path))
+    assert unguarded == [], f"以下管理接口未挂载权限守卫：{unguarded}"
+
+
+def test_agents_and_oauth_routes_enforce_permissions(client: TestClient, auth_headers: dict[str, str]) -> None:
+    logs_role = _create_role(client, auth_headers, "仅记录_guard", ["logs:view"])
+    _create_user(client, auth_headers, "only-logs-guard", logs_role["id"])
+    logs_reader = _login(client, "only-logs-guard")
+
+    assert client.get("/api/admin/agents", headers=logs_reader).status_code == 403
+    assert client.get("/api/admin/agents/demo-agent", headers=logs_reader).status_code == 403
+    assert client.post("/api/admin/agents/demo-agent/routes/r1/models", headers=logs_reader).status_code == 403
+    assert client.get("/api/admin/accounts/1/oauth/start", headers=logs_reader).status_code == 403
+
+    keys_role = _create_role(client, auth_headers, "仅Key_agents兼容", ["keys:view"])
+    _create_user(client, auth_headers, "only-keys-agents", keys_role["id"])
+    keys_reader = _login(client, "only-keys-agents")
+    assert client.get("/api/admin/agents", headers=keys_reader).status_code == 200
+
+
+def test_cross_resource_reads_and_implied_mcp_view_permissions(
+    client: TestClient, auth_headers: dict[str, str]
+) -> None:
+    calls_role = _create_role(client, auth_headers, "仅MCP调用", ["mcp_calls:view"])
+    _create_user(client, auth_headers, "mcp-calls-only", calls_role["id"])
+    calls_reader = _login(client, "mcp-calls-only")
+    assert client.get("/api/admin/mcp/keys", headers=calls_reader).status_code == 200
+
+    gen_role = _create_role(client, auth_headers, "仅生成配置", ["generation:settings"])
+    _create_user(client, auth_headers, "gen-settings-only", gen_role["id"])
+    gen_reader = _login(client, "gen-settings-only")
+    assert client.get("/api/admin/voice/polish-accounts", headers=gen_reader).status_code == 200
+
+    bundle_role = _create_role(client, auth_headers, "仅组合包管理", ["skill_bundles:view", "skill_bundles:manage"])
+    _create_user(client, auth_headers, "bundle-mgr", bundle_role["id"])
+    bundle_reader = _login(client, "bundle-mgr")
+    assert client.get("/api/admin/skills", headers=bundle_reader).status_code == 200
+
+    gate_role = _create_role(client, auth_headers, "仅门禁配置", ["public_gate:update"])
+    _create_user(client, auth_headers, "gate-updater", gate_role["id"])
+    gate_reader = _login(client, "gate-updater")
+    assert client.get("/api/admin/public-gate?scope=info", headers=gate_reader).status_code == 200
+
+    # 配置/管理类 MCP 权限自动隐含同模块查看权限
+    ext_role = _create_role(client, auth_headers, "外部MCP管理", ["mcp_external:manage"])
+    _create_user(client, auth_headers, "ext-mgr", ext_role["id"])
+    ext_reader = _login(client, "ext-mgr")
+    assert client.get("/api/admin/mcp/external-services", headers=ext_reader).status_code == 200
+
+    pex_role = _create_role(client, auth_headers, "Pexafy配置", ["mcp_pexafy:configure"])
+    _create_user(client, auth_headers, "pex-cfg", pex_role["id"])
+    pex_reader = _login(client, "pex-cfg")
+    assert client.get("/api/admin/mcp/pexafy/settings", headers=pex_reader).status_code == 200
+
+    ds_role = _create_role(client, auth_headers, "DeepSeek配置", ["mcp_deepseek:configure"])
+    _create_user(client, auth_headers, "ds-cfg", ds_role["id"])
+    ds_reader = _login(client, "ds-cfg")
+    assert client.get("/api/admin/mcp/deepseek-web/settings", headers=ds_reader).status_code == 200

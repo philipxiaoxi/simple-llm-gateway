@@ -56,6 +56,7 @@ function ToolEditDialog({
   tool: DesktopTool;
   onClose: () => void;
 }) {
+  const canScriptEdit = useCan("tools:script_edit");
   const queryClient = useQueryClient();
   const [name, setName] = useState(tool.name);
   const [description, setDescription] = useState(tool.description);
@@ -63,15 +64,18 @@ function ToolEditDialog({
   const [script, setScript] = useState("");
   const [error, setError] = useState("");
   useEffect(() => {
+    if (!canScriptEdit) return;
     void api
       .desktopToolScript(tool.id)
       .then((result) => setScript(result.script))
       .catch((caught) => setError(errorMessage(caught, "脚本读取失败")));
-  }, [tool.id]);
+  }, [canScriptEdit, tool.id]);
   async function save() {
     try {
       await api.updateDesktopTool(tool.id, { name, description, platform });
-      await api.saveDesktopToolScript(tool.id, script);
+      if (canScriptEdit) {
+        await api.saveDesktopToolScript(tool.id, script);
+      }
       await queryClient.invalidateQueries({ queryKey: ["desktop-tools"] });
       notifyOk("工具配置已保存");
       onClose();
@@ -129,14 +133,16 @@ function ToolEditDialog({
             onChange={(event) => setDescription(event.target.value)}
           />
         </Field>
-        <Field label="Python 脚本">
-          <textarea
-            value={script}
-            onChange={(event) => setScript(event.target.value)}
-            className="min-h-72 w-full rounded-md border border-line-strong bg-control p-3 font-mono text-xs text-paper outline-none focus:border-signal focus:ring-2 focus:ring-signal/20"
-            spellCheck={false}
-          />
-        </Field>
+        {canScriptEdit ? (
+          <Field label="Python 脚本">
+            <textarea
+              value={script}
+              onChange={(event) => setScript(event.target.value)}
+              className="min-h-72 w-full rounded-md border border-line-strong bg-control p-3 font-mono text-xs text-paper outline-none focus:border-signal focus:ring-2 focus:ring-signal/20"
+              spellCheck={false}
+            />
+          </Field>
+        ) : null}
       </div>
     </Sheet>
   );
@@ -391,6 +397,7 @@ export function ToolsPage() {
   const canUpdate = useCan('tools:update')
   const canDelete = useCan('tools:delete')
   const canRun = useCan('tools:run')
+  const canStop = useCan('tools:stop')
   const queryClient = useQueryClient();
   const [search, setSearch] = useState("");
   const [edit, setEdit] = useState<DesktopTool | null>(null);
@@ -585,15 +592,17 @@ export function ToolsPage() {
                   </Button>
 ) : null}
                   {downloading ? (
-                    <Button
-                      variant="danger"
-                      className="min-w-0 flex-1"
-                      disabled={stopDownload.isPending}
-                      onClick={() => stopDownload.mutate(tool.id)}
-                    >
-                      <Square size={16} className="shrink-0" />
-                      <span className="min-w-0 truncate">停止</span>
-                    </Button>
+                    canStop ? (
+                      <Button
+                        variant="danger"
+                        className="min-w-0 flex-1"
+                        disabled={stopDownload.isPending}
+                        onClick={() => stopDownload.mutate(tool.id)}
+                      >
+                        <Square size={16} className="shrink-0" />
+                        <span className="min-w-0 truncate">停止</span>
+                      </Button>
+                    ) : null
                   ) : canRun ? (
                     <Button
                       variant="line"
@@ -611,14 +620,16 @@ export function ToolsPage() {
                   ) : null}
                 </div>
                 <div className="flex gap-2">
-                  <Button
-                    className="min-w-0 flex-1"
-                    disabled={tool.status !== "downloaded"}
-                    onClick={() => void download(tool)}
-                  >
-                    <Download size={16} className="shrink-0" />
-                    <span className="min-w-0 truncate">下载</span>
-                  </Button>
+                  {canRun ? (
+                    <Button
+                      className="min-w-0 flex-1"
+                      disabled={tool.status !== "downloaded"}
+                      onClick={() => void download(tool)}
+                    >
+                      <Download size={16} className="shrink-0" />
+                      <span className="min-w-0 truncate">下载</span>
+                    </Button>
+                  ) : null}
 {canDelete ? (
                   <Button
                     variant="danger"

@@ -3,9 +3,10 @@ import { Suspense, lazy } from 'react'
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { Toaster } from 'sonner'
 import { Layout } from './components/Layout'
+import { firstAccessiblePath, firstMcpPlazaPath } from './components/nav'
 import { PwaUpdater } from './components/PwaUpdate'
 import { getToken } from './lib/api'
-import { RequirePerm, SessionProvider } from './lib/session'
+import { ForbiddenPage, RequirePerm, SessionProvider, useSession } from './lib/session'
 import { useTheme } from './lib/theme'
 import { ThemeSync } from './lib/useThemePreference'
 import { DashboardPage } from './pages/Dashboard'
@@ -74,9 +75,35 @@ const McpKnowledgeJobsPage = lazy(() =>
 )
 const McpKeysPage = lazy(() => import('./pages/McpKeys').then((m) => ({ default: m.McpKeysPage })))
 const McpCallsPage = lazy(() => import('./pages/McpCalls').then((m) => ({ default: m.McpCallsPage })))
+function McpPlazaIndexRedirect() {
+  const { can, isLoading } = useSession()
+  if (isLoading) return null
+  const target = firstMcpPlazaPath(can)
+  if (target) return <Navigate to={target} replace />
+  return <ForbiddenPage />
+}
+
 function LegacyMcpDocsRedirect() {
+  const { can, isLoading } = useSession()
   const keyId = new URLSearchParams(useLocation().search).get('key')
-  return <Navigate replace to={keyId && /^[1-9]\d*$/.test(keyId) ? `/mcp-plaza/keys?integration=${keyId}` : '/mcp-plaza/keys'} />
+  if (isLoading) return null
+  if (can('mcp_keys:view')) {
+    return <Navigate replace to={keyId && /^[1-9]\d*$/.test(keyId) ? `/mcp-plaza/keys?integration=${keyId}` : '/mcp-plaza/keys'} />
+  }
+  const target = firstMcpPlazaPath(can)
+  if (target) return <Navigate to={target} replace />
+  return <ForbiddenPage />
+}
+
+function NotFoundRedirect() {
+  const { can, isLoading } = useSession()
+  const location = useLocation()
+  if (isLoading) return null
+  const fallback = firstAccessiblePath(can)
+  if (fallback && fallback !== location.pathname) {
+    return <Navigate to={fallback} replace />
+  }
+  return <ForbiddenPage />
 }
 const McpExternalPage = lazy(() => import('./pages/McpExternal'))
 const McpDocParsePage = lazy(() => import('./pages/McpDocParse').then((m) => ({ default: m.McpDocParsePage })))
@@ -122,7 +149,13 @@ const PAGE_PERMS: { pattern: string; perm: string }[] = [
   { pattern: '/offline', perm: 'offline:view' },
   { pattern: '/skills/bundles', perm: 'skill_bundles:view' },
   { pattern: '/skills', perm: 'skills:view' },
+  { pattern: '/mcp-plaza/catalog', perm: 'mcp_catalog:view' },
+  { pattern: '/mcp-plaza/external', perm: 'mcp_external:view' },
   { pattern: '/mcp-plaza/pexafy', perm: 'mcp_pexafy:view' },
+  { pattern: '/mcp-plaza/deepseek-web', perm: 'mcp_deepseek:view' },
+  { pattern: '/mcp-plaza/deepseek-asr', perm: 'mcp_deepseek:view' },
+  { pattern: '/mcp-plaza/deepseek-tts', perm: 'mcp_deepseek:view' },
+  { pattern: '/mcp-plaza/deepseek-ocr', perm: 'mcp_deepseek:view' },
   { pattern: '/mcp-plaza/knowledge', perm: 'mcp_knowledge:view' },
   { pattern: '/mcp-plaza/docparse', perm: 'mcp_docparse:view' },
   { pattern: '/mcp-plaza/sites', perm: 'mcp_sites:view' },
@@ -247,7 +280,7 @@ export default function App() {
               <Route path="/skills/bundles/:bundleId" element={<SkillBundleDetailPage />} />
               <Route path="/skills/:skillId" element={<SkillDetailPage />} />
               <Route path="/mcp-plaza" element={<McpPlazaLayout />}>
-                <Route index element={<Navigate to="/mcp-plaza/keys" replace />} />
+                <Route index element={<McpPlazaIndexRedirect />} />
                 <Route path="catalog" element={<McpPlazaCatalogPage />} />
                 <Route path="pexafy" element={<RequirePerm code="mcp_pexafy:view"><McpPexafyPage /></RequirePerm>} />
                 <Route path="deepseek-web" element={<RequirePerm code="mcp_deepseek:view"><McpDeepSeekWebPage /></RequirePerm>} />
@@ -295,6 +328,7 @@ export default function App() {
               <Route path="/voice/rooms/:roomId" element={<VoiceRoomDetailPage />} />
               <Route path="/users" element={<UsersPage />} />
               <Route path="/roles" element={<RolesPage />} />
+              <Route path="*" element={<NotFoundRedirect />} />
             </Route>
           </Routes>
         </Suspense>

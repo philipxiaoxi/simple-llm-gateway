@@ -8,7 +8,7 @@ import {
   type GenerationSettings,
   type ReferenceItem,
 } from '../lib/api'
-import { useCan } from '../lib/session'
+import { useCan, useSession } from '../lib/session'
 import type { GenerationPreset } from '../lib/generation'
 import {
   defaultParams,
@@ -77,8 +77,14 @@ export function GenerationComposer({
     initialParams(findModel(models, resolveModelKey(models, defaultModel))),
   )
   const [inputs, setInputs] = useState<GenerationAsset[]>([])
+  const { can } = useSession()
   const canConfig = useCan('generation:settings')
   const canUpload = useCan('generation:upload')
+  const canAnyReference =
+    can('mcp_portraits:view') ||
+    can('mcp_poses:view') ||
+    can('mcp_costumes:view') ||
+    can('mcp_handdraws:view')
   const [uploading, setUploading] = useState(false)
   const [optimizing, setOptimizing] = useState(false)
   const [optimizeMode, setOptimizeMode] = useState('auto')
@@ -413,7 +419,7 @@ export function GenerationComposer({
               <input ref={fileRef} type="file" multiple accept={accept} className="hidden" onChange={(event) => void handleFiles(event.target.files)} />
             </label>
             ) : null}
-            {canUpload && model.supports_images ? (
+            {canUpload && canAnyReference && model.supports_images ? (
               <button
                 type="button"
                 onClick={() => setReferenceOpen(true)}

@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { api, setToken } from '../lib/api'
@@ -6,6 +7,7 @@ import { track } from '../lib/security'
 
 export function OidcCompletePage() {
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
   const [searchParams] = useSearchParams()
   const startedRef = useRef(false)
 
@@ -17,6 +19,7 @@ export function OidcCompletePage() {
     api
       .oidcExchange()
       .then((result) => {
+        queryClient.clear()
         setToken(result.token)
         clearOidcAutoGuards()
         track('session_start')
@@ -32,7 +35,7 @@ export function OidcCompletePage() {
         suppressOidcAutoLogin()
         navigate('/login?oidc_error=exchange_failed', { replace: true })
       })
-  }, [navigate, searchParams])
+  }, [navigate, queryClient, searchParams])
 
   return (
     <div className="flex min-h-svh flex-col items-center justify-center gap-3 bg-ink px-4 text-center">

@@ -22,12 +22,13 @@ from app.services.local_agent_relay import (
     parse_agent_registration,
 )
 from app.services.model_caps import parse_model_records, serialize_record
+from app.services.permission_guard import require_admin_permission
 
 router = APIRouter(tags=["local-agent"])
 LOCAL_RELAY_BASE_URL = "http://127.0.0.1:8000"
 
 
-@router.get("/api/admin/agents", dependencies=[Depends(get_current_admin)])
+@router.get("/api/admin/agents", dependencies=[Depends(get_current_admin), Depends(require_admin_permission)])
 def list_online_agents() -> dict[str, object]:
     session = get_session_factory()()
     try:
@@ -37,7 +38,11 @@ def list_online_agents() -> dict[str, object]:
         session.close()
 
 
-@router.get("/api/admin/agents/{agent_id}", dependencies=[Depends(get_current_admin)], response_model=None)
+@router.get(
+    "/api/admin/agents/{agent_id}",
+    dependencies=[Depends(get_current_admin), Depends(require_admin_permission)],
+    response_model=None,
+)
 def get_agent(agent_id: str) -> dict[str, object] | JSONResponse:
     session = get_session_factory()()
     try:
@@ -49,7 +54,10 @@ def get_agent(agent_id: str) -> dict[str, object] | JSONResponse:
         session.close()
 
 
-@router.post("/api/admin/agents/{agent_id}/routes/{route_id}/models", dependencies=[Depends(get_current_admin)])
+@router.post(
+    "/api/admin/agents/{agent_id}/routes/{route_id}/models",
+    dependencies=[Depends(get_current_admin), Depends(require_admin_permission)],
+)
 async def refresh_agent_route_models(agent_id: str, route_id: str) -> JSONResponse:
     session = get_session_factory()()
     try:

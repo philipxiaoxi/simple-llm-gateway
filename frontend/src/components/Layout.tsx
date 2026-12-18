@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ChevronDown,
+  ChevronUp,
   LogOut,
   Menu,
   Moon,
@@ -29,7 +30,21 @@ import { CommandPalette } from './command-palette'
 import { PageContainer } from './layout-primitives'
 import { PageTransition } from './motion/transitions'
 import { ThemePreferencePanel } from './theme-preference'
-import { NAV_GROUPS, PLAZA_APP_LINKS, SEARCH_LINKS, TAB_LINKS, currentPageLabel, filterNavGroups, filterNavLinks, isPathActive, linksForPaths, type NavLink as NavItem } from './nav'
+import {
+  NAV_GROUPS,
+  PLAZA_APP_LINKS,
+  SEARCH_LINKS,
+  activeTabPath,
+  canonicalTabPath,
+  currentPageLabel,
+  fallbackTabLinks,
+  filterNavGroups,
+  filterNavLinks,
+  firstAccessiblePath,
+  isPathActive,
+  linksForPaths,
+  type NavLink as NavItem,
+} from './nav'
 import { useSession } from '../lib/session'
 import { useThemePreference } from '../lib/useThemePreference'
 import { ForceUpdateButton } from './PwaUpdate'
@@ -58,17 +73,30 @@ function TabEditor({ canManageDefault }: { canManageDefault: boolean }) {
   const [overIndex, setOverIndex] = useState<number | null>(null)
   const [ghost, setGhost] = useState<{ label: string; x: number; y: number } | null>(null)
   const rowRefs = useRef<Array<HTMLDivElement | null>>([])
-  const selected = paths ?? data?.custom_paths ?? data?.effective_paths ?? []
   const maxTabs = data?.max_tabs ?? 5
   const catalog = useMemo(() => linksForPaths(data?.catalog.map((item) => item.path) ?? [], SEARCH_LINKS), [data])
+  const catalogPaths = useMemo(() => new Set(catalog.map((item) => item.to)), [catalog])
+  const baseline = useMemo(() => {
+    const pick = (items: string[] | null | undefined) => {
+      const cleaned: string[] = []
+      for (const raw of items ?? []) {
+        const canonical = canonicalTabPath(raw)
+        if (catalogPaths.has(canonical) && !cleaned.includes(canonical)) cleaned.push(canonical)
+      }
+      return cleaned
+    }
+    const custom = pick(data?.custom_paths)
+    return custom.length ? custom : pick(data?.effective_paths)
+  }, [catalogPaths, data?.custom_paths, data?.effective_paths])
+  const selected = paths ?? baseline
 
-  function indexAt(clientY: number) {
+  function indexAt(clientY: number, length = selected.length) {
     const rows = rowRefs.current
-    for (let index = 0; index < rows.length; index += 1) {
+    for (let index = 0; index < length; index += 1) {
       const rect = rows[index]?.getBoundingClientRect()
       if (rect && clientY < rect.top + rect.height / 2) return index
     }
-    return Math.max(0, selected.length - 1)
+    return Math.max(0, length - 1)
   }
 
   function startDrag(index: number, event: ReactPointerEvent<HTMLButtonElement>) {
@@ -76,9 +104,14 @@ function TabEditor({ canManageDefault }: { canManageDefault: boolean }) {
     event.preventDefault()
     event.stopPropagation()
     const handle = event.currentTarget
-    handle.setPointerCapture(event.pointerId)
+    try {
+      handle.setPointerCapture(event.pointerId)
+    } catch {
+      /* 部分旧版移动 WebView 不支持 setPointerCapture，继续依赖 window 监听 */
+    }
     const from = index
-    const label = SEARCH_LINKS.find((item) => item.to === selected[index])?.label ?? ''
+    const snapshot = [...selected]
+    const label = SEARCH_LINKS.find((item) => item.to === snapshot[index])?.label ?? ''
     setDragIndex(from)
     setOverIndex(from)
     setGhost({ label, x: event.clientX, y: event.clientY })
@@ -90,18 +123,18 @@ function TabEditor({ canManageDefault }: { canManageDefault: boolean }) {
       setGhost({ label, x: pointer.clientX, y: pointer.clientY })
     }
     const stop = (pointer: PointerEvent) => {
-      handle.removeEventListener('pointermove', move)
-      handle.removeEventListener('pointerup', stop)
-      handle.removeEventListener('pointercancel', stop)
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', stop)
+      window.removeEventListener('pointercancel', stop)
       document.body.style.userSelect = previousUserSelect
-      setPaths(reorderPaths(selected, from, indexAt(pointer.clientY)))
+      setPaths(reorderPaths(snapshot, from, indexAt(pointer.clientY)))
       setDragIndex(null)
       setOverIndex(null)
       setGhost(null)
     }
-    handle.addEventListener('pointermove', move)
-    handle.addEventListener('pointerup', stop)
-    handle.addEventListener('pointercancel', stop)
+    window.addEventListener('pointermove', move, { passive: false })
+    window.addEventListener('pointerup', stop)
+    window.addEventListener('pointercancel', stop)
   }
 
   async function save(kind: 'mine' | 'default') {
@@ -171,7 +204,25 @@ function TabEditor({ canManageDefault }: { canManageDefault: boolean }) {
               <span className="min-w-0 flex-1 truncate text-sm">{link.label}</span>
               <button
                 type="button"
-                className="inline-flex h-9 w-9 items-center justify-center text-mist"
+                disabled={index === 0}
+                className="inline-flex h-8 w-8 items-center justify-center text-mist hover:text-paper disabled:opacity-30"
+                aria-label={`上移${link.label}`}
+                onClick={() => setPaths(reorderPaths(selected, index, index - 1))}
+              >
+                <ChevronUp size={14} />
+              </button>
+              <button
+                type="button"
+                disabled={index === selected.length - 1}
+                className="inline-flex h-8 w-8 items-center justify-center text-mist hover:text-paper disabled:opacity-30"
+                aria-label={`下移${link.label}`}
+                onClick={() => setPaths(reorderPaths(selected, index, index + 1))}
+              >
+                <ChevronDown size={14} />
+              </button>
+              <button
+                type="button"
+                className="inline-flex h-9 w-9 items-center justify-center text-mist hover:text-paper"
                 aria-label={`移除${link.label}`}
                 onClick={() => setPaths(selected.filter((item) => item !== path))}
               >
@@ -328,7 +379,7 @@ function OidcBindingSection() {
 
 function ProfileForm() {
   const queryClient = useQueryClient()
-  const { data } = useQuery({ queryKey: ['me'], queryFn: api.me })
+  const { data } = useQuery({ queryKey: ['session', 'me'], queryFn: api.me, staleTime: 30_000 })
   const [username, setUsername] = useState('')
   const [currentPassword, setCurrentPassword] = useState('')
   const [password, setPassword] = useState('')
@@ -364,7 +415,7 @@ function ProfileForm() {
         password: password || undefined,
       })
       setToken(result.token)
-      await queryClient.invalidateQueries({ queryKey: ['me'] })
+      await queryClient.invalidateQueries({ queryKey: ['session', 'me'] })
       notifyOk('账号已更新')
     } catch (caught) {
       setError(errorMessage(caught, '更新失败'))
@@ -469,6 +520,7 @@ function SidebarNavItem({
     <div className="group/nav relative min-w-0">
       <NavLink
         to={link.to}
+        state={link.to === '/' ? { explicitHome: true } : undefined}
         end={link.to === '/' || link.to === '/benchmark'}
         onClick={onNavigate}
         title={link.label}
@@ -584,21 +636,28 @@ export function Layout() {
     saveNavFavorites.mutate(next)
   }
   const tabLinks = useMemo(() => {
-    const paths = navTabs.data?.effective_paths
-    const resolved = paths ? linksForPaths(paths) : filterNavLinks(TAB_LINKS, can)
-    return resolved.slice(0, 5)
+    if (navTabs.data) {
+      return linksForPaths(navTabs.data.effective_paths).slice(0, navTabs.data.max_tabs ?? 5)
+    }
+    return fallbackTabLinks(can)
   }, [can, navTabs.data])
+  const activeBottomTab = useMemo(() => activeTabPath(tabLinks, location.pathname), [location.pathname, tabLinks])
 
   const previousPathRef = useRef<string | null>(null)
   const homeRedirected = useRef(false)
 
   useEffect(() => {
-    if (location.pathname !== '/' || homeRedirected.current || sessionLoading) return
-    const home = isDesktop ? navGroups[0]?.links[0]?.to : navTabs.data?.home_path
-    if (!home) return
+    const explicitHome = Boolean((location.state as { explicitHome?: boolean } | null)?.explicitHome)
+    if (location.pathname !== '/' || explicitHome) {
+      homeRedirected.current = true
+      return
+    }
+    if (homeRedirected.current || sessionLoading) return
+    if (!isDesktop && navTabs.isPending) return
+    const home = isDesktop ? firstAccessiblePath(can) : navTabs.data?.home_path ?? firstAccessiblePath(can)
     homeRedirected.current = true
-    if (home !== '/') navigate(home, { replace: true })
-  }, [isDesktop, location.pathname, navGroups, navTabs.data?.home_path, navigate, sessionLoading])
+    if (home && home !== '/') navigate(home, { replace: true })
+  }, [can, isDesktop, location.pathname, location.state, navTabs.data?.home_path, navTabs.isPending, navigate, sessionLoading])
 
   useEffect(() => {
     localStorage.setItem('pivot:sidebar-collapsed', collapsed ? '1' : '0')
@@ -1093,43 +1152,46 @@ export function Layout() {
       </main>
 
       {/* 移动端 iOS 26 风格悬浮玻璃胶囊底栏：底部柔和渐隐 + 弹簧滑动选中气泡 */}
-      <nav
-        aria-label="底部导航"
-        className="pointer-events-none fixed inset-x-0 bottom-0 z-30 px-3 pb-[max(0.625rem,env(safe-area-inset-bottom))] pt-2 md:hidden"
-      >
-        <div
-          aria-hidden="true"
-          className="mobile-bottom-scrim pointer-events-none absolute inset-x-0 bottom-0 h-[calc(var(--app-tab)+env(safe-area-inset-bottom)+1rem)]"
-        />
-        <div className="liquid-dock pointer-events-auto relative mx-auto flex h-[3.625rem] max-w-md items-center gap-0.5 rounded-full p-1">
-          {tabLinks.map((link) => {
-            const active = isPathActive(link.to, location.pathname)
-            return (
-              <NavLink
-                key={link.to}
-                to={link.to}
-                end={link.to === '/'}
-                onClick={() => setOpen(false)}
-                className={cn(
-                  'relative flex h-full min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-full px-1 text-[11px] font-medium leading-none transition-colors active:scale-95 motion-reduce:transition-none',
-                  active ? 'text-signal' : 'text-mist hover:text-paper',
-                )}
-              >
-                {active ? (
-                  <motion.span
-                    layoutId={reduceMotion ? undefined : 'mobile-tab-pill'}
-                    transition={{ type: 'spring', stiffness: 460, damping: 34, mass: 0.7 }}
-                    className="liquid-tab-active pointer-events-none absolute inset-0 rounded-full"
-                    aria-hidden="true"
-                  />
-                ) : null}
-                <link.icon size={18} className="relative z-10 shrink-0" aria-hidden="true" />
-                <span className="relative z-10 max-w-full truncate">{link.label}</span>
-              </NavLink>
-            )
-          })}
-        </div>
-      </nav>
+      {tabLinks.length > 0 ? (
+        <nav
+          aria-label="底部导航"
+          className="pointer-events-none fixed inset-x-0 bottom-0 z-30 px-3 pb-[max(0.625rem,env(safe-area-inset-bottom))] pt-2 md:hidden"
+        >
+          <div
+            aria-hidden="true"
+            className="mobile-bottom-scrim pointer-events-none absolute inset-x-0 bottom-0 h-[calc(var(--app-tab)+env(safe-area-inset-bottom)+1rem)]"
+          />
+          <div className="liquid-dock pointer-events-auto relative mx-auto flex h-[3.625rem] max-w-md items-center gap-0.5 rounded-full p-1">
+            {tabLinks.map((link) => {
+              const active = activeBottomTab === link.to
+              return (
+                <NavLink
+                  key={link.to}
+                  to={link.to}
+                  state={link.to === '/' ? { explicitHome: true } : undefined}
+                  end={link.to === '/' || link.to === '/benchmark'}
+                  onClick={() => setOpen(false)}
+                  className={cn(
+                    'relative flex h-full min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-full px-1 text-[11px] font-medium leading-none transition-colors active:scale-95 motion-reduce:transition-none',
+                    active ? 'text-signal' : 'text-mist hover:text-paper',
+                  )}
+                >
+                  {active ? (
+                    <motion.span
+                      layoutId={reduceMotion ? undefined : 'mobile-tab-pill'}
+                      transition={{ type: 'spring', stiffness: 460, damping: 34, mass: 0.7 }}
+                      className="liquid-tab-active pointer-events-none absolute inset-0 rounded-full"
+                      aria-hidden="true"
+                    />
+                  ) : null}
+                  <link.icon size={18} className="relative z-10 shrink-0" aria-hidden="true" />
+                  <span className="relative z-10 max-w-full truncate">{link.shortLabel ?? link.label}</span>
+                </NavLink>
+              )
+            })}
+          </div>
+        </nav>
+      ) : null}
 
 
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
