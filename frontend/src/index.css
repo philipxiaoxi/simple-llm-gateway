@@ -115,6 +115,8 @@
   --app-content-max: 1600px;
   /* 顶部安全区默认 0，仅在独立窗口下取 env()，避免普通标签页重复留白 */
   --safe-top: 0px;
+  /* iOS 26/27 PWA 独立模式顶部系统 Scroll Pocket 渐进模糊的底部羽化缓冲，普通标签页为 0 */
+  --standalone-blur-pad: 0px;
   /* 密度：舒适（默认）→ 紧凑，由侧栏密度按钮切换 data-density */
   --card-pad: 1rem;
   --row-py: 0.5rem;
@@ -302,7 +304,7 @@ html[data-modal-open='true'] [data-app-scroll] {
 }
 
 .safe-area-drawer {
-  padding-top: var(--safe-top);
+  padding-top: calc(var(--safe-top) + var(--standalone-blur-pad));
 }
 
 .safe-area-modal {
@@ -319,6 +321,22 @@ html[data-modal-open='true'] [data-app-scroll] {
 @media (display-mode: standalone), (display-mode: fullscreen), (display-mode: minimal-ui) {
   :root {
     --safe-top: env(safe-area-inset-top);
+    --standalone-blur-pad: 18px;
+  }
+
+  /* 尝试抑制 iOS 26 WebKit 在 PWA 独立模式顶部叠加的系统 Scroll Pocket 模糊罩；
+     即便新版本 WebKit 忽略此规则，下方 --standalone-blur-pad 也能保证标题/图标完全避开模糊羽化区。 */
+  .ios-top-blur-fix {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 11px;
+    z-index: 2147483647;
+    pointer-events: none;
+    background-color: var(--color-ink);
+    -webkit-background-clip: text;
+    background-clip: text;
   }
 }
 

@@ -363,10 +363,10 @@ export function AssistantPanel() {
               </div>
             ) : null}
 
-            {/* 移动端纯色不透明顶栏（顺应 iOS 26/27 状态栏采样，避免双重模糊）；桌面端磨砂玻璃 */}
+            {/* 移动端纯色不透明顶栏 + 独立模式模糊羽化带缓冲；桌面端保留磨砂玻璃 */}
             <header
               ref={headerRef}
-              className="relative z-20 shrink-0 border-b border-line/70 bg-panel px-3.5 pb-2.5 pt-[calc(var(--safe-top)+0.85rem)] lg:bg-panel/80 lg:px-4 lg:pt-3 lg:backdrop-blur-xl"
+              className="relative z-20 shrink-0 border-b border-line/70 bg-panel px-3.5 pb-2.5 pt-[calc(var(--safe-top)+var(--standalone-blur-pad)+0.65rem)] lg:bg-panel/80 lg:px-4 lg:pt-3 lg:backdrop-blur-xl"
             >
               <div className="flex items-center gap-2.5">
                 <span className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-signal/25 bg-gradient-to-br from-signal/18 via-panel-2 to-info/12 text-signal shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]">

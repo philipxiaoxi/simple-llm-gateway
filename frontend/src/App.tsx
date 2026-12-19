@@ -232,6 +232,7 @@ export default function App() {
   const theme = useTheme()
   return (
     <QueryClientProvider client={queryClient}>
+      <div className="ios-top-blur-fix" aria-hidden="true" />
       <PwaUpdater />
       <ThemeSync />
       <Toaster
