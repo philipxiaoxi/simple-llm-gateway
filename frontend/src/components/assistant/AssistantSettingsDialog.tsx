@@ -1,10 +1,16 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Loader2, Plus, RefreshCw, Terminal, Trash2 } from 'lucide-react'
+import { Loader2, Plus, RefreshCw, ShieldCheck, Terminal, Trash2, Zap } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 
-import { api, type AssistantModelPreset, type AssistantSettings } from '../../lib/api'
+import {
+  api,
+  type AssistantExecutionMode,
+  type AssistantModelPreset,
+  type AssistantSettings,
+} from '../../lib/api'
 import { notifyBad, notifyOk } from '../../lib/toast'
+import { cn } from '../../lib/utils'
 import { Button, Dialog, Field, Input, Select, Switch } from '../ui'
 
 type FormState = {
@@ -22,6 +28,7 @@ type FormState = {
   allowSandbox: boolean
   sandboxAllowNetwork: boolean
   sandboxRequireApproval: boolean
+  defaultExecutionMode: AssistantExecutionMode
   modelPresets: AssistantModelPreset[]
 }
 
@@ -41,6 +48,7 @@ function formFrom(settings: AssistantSettings): FormState {
     allowSandbox: settings.allow_sandbox ?? false,
     sandboxAllowNetwork: settings.sandbox_allow_network ?? false,
     sandboxRequireApproval: settings.sandbox_require_approval ?? false,
+    defaultExecutionMode: settings.default_execution_mode ?? 'approval',
     modelPresets: settings.model_presets ?? [],
   }
 }
@@ -131,6 +139,7 @@ export function AssistantSettingsDialog({
         allow_sandbox: form.allowSandbox,
         sandbox_allow_network: form.sandboxAllowNetwork,
         sandbox_require_approval: form.sandboxRequireApproval,
+        default_execution_mode: form.defaultExecutionMode,
         model_presets: form.modelPresets,
       })
       queryClient.setQueryData(['assistant', 'settings'], saved)
@@ -171,9 +180,48 @@ export function AssistantSettingsDialog({
         <div className="flex items-center justify-between gap-3 rounded-xl border border-line bg-panel-2/60 px-3 py-2.5">
           <div className="min-w-0">
             <div className="text-sm font-medium text-paper">启用站内助手</div>
-            <div className="mt-0.5 text-xs text-mist">关闭后右下角入口仍会保留，对话会提示助手已停用。</div>
+            <div className="mt-0.5 text-[11px] text-mist">停用后入口保留，会话暂停服务。</div>
           </div>
           <Switch checked={form.enabled} onCheckedChange={(value) => update('enabled', value)} />
+        </div>
+
+        <div className="flex flex-col gap-2.5 rounded-xl border border-line bg-panel-2/60 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0">
+            <div className="text-sm font-medium text-paper">默认执行模式</div>
+            <div className="mt-0.5 text-[11px] text-mist">
+              {form.defaultExecutionMode === 'auto'
+                ? 'Auto 模式：写操作免审批自动执行，仍受账号权限控制。'
+                : '审批模式：写操作暂停并由人工确认后执行。'}
+            </div>
+          </div>
+          <div className="grid shrink-0 grid-cols-2 rounded-lg border border-line bg-panel p-0.5 text-xs">
+            <button
+              type="button"
+              onClick={() => update('defaultExecutionMode', 'approval')}
+              className={cn(
+                'inline-flex items-center justify-center gap-1 rounded-md px-2.5 py-1.5 font-medium transition-colors',
+                form.defaultExecutionMode === 'approval'
+                  ? 'bg-panel-2 text-paper shadow-sm'
+                  : 'text-mist hover:text-paper',
+              )}
+            >
+              <ShieldCheck size={12} />
+              审批模式
+            </button>
+            <button
+              type="button"
+              onClick={() => update('defaultExecutionMode', 'auto')}
+              className={cn(
+                'inline-flex items-center justify-center gap-1 rounded-md px-2.5 py-1.5 font-medium transition-colors',
+                form.defaultExecutionMode === 'auto'
+                  ? 'bg-signal/15 text-signal shadow-sm'
+                  : 'text-mist hover:text-paper',
+              )}
+            >
+              <Zap size={12} />
+              Auto 模式
+            </button>
+          </div>
         </div>
 
         <div className="grid gap-3 md:grid-cols-2">
@@ -221,21 +269,21 @@ export function AssistantSettingsDialog({
           <div className="flex items-center justify-between gap-3 py-1">
             <div className="min-w-0">
               <div className="text-xs font-medium text-paper">外部 SDK 服务</div>
-              <div className="text-[11px] text-mist">允许助手发现并调用已在线的外部 SDK 服务（仍受角色权限与单服务开关控制）。</div>
+              <div className="text-[11px] text-mist">允许发现并调用在线外部 SDK 工具。</div>
             </div>
             <Switch checked={form.allowExternalMcp} onCheckedChange={(value) => update('allowExternalMcp', value)} />
           </div>
           <div className="flex items-center justify-between gap-3 border-t border-line/60 py-1 pt-2">
             <div className="min-w-0">
-              <div className="text-xs font-medium text-paper">DeepSeek 联网搜索与网页抓取</div>
-              <div className="text-[11px] text-mist">启用后助手可主动联网搜索与读取公网网页正文（按 DeepSeek 官方计费）。</div>
+              <div className="text-xs font-medium text-paper">DeepSeek 联网搜索与抓取</div>
+              <div className="text-[11px] text-mist">允许联网搜索与读取公网网页正文。</div>
             </div>
             <Switch checked={form.allowDeepseekWeb} onCheckedChange={(value) => update('allowDeepseekWeb', value)} />
           </div>
           <div className="flex items-center justify-between gap-3 border-t border-line/60 py-1 pt-2">
             <div className="min-w-0">
               <div className="text-xs font-medium text-paper">DeepSeek 媒体工具（OCR / ASR / TTS）</div>
-              <div className="text-[11px] text-mist">启用后助手可对聊天附件做文档 OCR、语音转文字与文字转语音。</div>
+              <div className="text-[11px] text-mist">支持附件文档识别、语音转写与合成。</div>
             </div>
             <Switch checked={form.allowDeepseekMedia} onCheckedChange={(value) => update('allowDeepseekMedia', value)} />
           </div>
@@ -282,9 +330,9 @@ export function AssistantSettingsDialog({
           ) : null}
           <div className="flex items-center justify-between gap-3 py-1">
             <div className="min-w-0">
-              <div className="text-xs font-medium text-paper">启用沙箱终端（sandbox_exec / sandbox_export）</div>
+              <div className="text-xs font-medium text-paper">启用沙箱终端</div>
               <div className="text-[11px] text-mist">
-                为每个会话按需启动只读根文件系统、非 root、纯内存工作区的独立容器，用于音视频转码、Python 数据分析与文件加工（仍受角色「使用沙箱终端」权限控制）。
+                按会话启动隔离 Linux 容器，执行脚本、音视频与文件加工。
               </div>
             </div>
             <Switch checked={form.allowSandbox} onCheckedChange={(value) => update('allowSandbox', value)} />
@@ -295,7 +343,7 @@ export function AssistantSettingsDialog({
                 <div className="min-w-0">
                   <div className="text-xs font-medium text-paper">允许沙箱访问外网</div>
                   <div className="text-[11px] text-mist">
-                    默认关闭（<code className="font-mono">NetworkMode: none</code> 完全断网）；开启后容器内可访问外部网络。
+                    默认完全断网隔离，开启后允许外网访问。
                   </div>
                 </div>
                 <Switch
@@ -305,9 +353,9 @@ export function AssistantSettingsDialog({
               </div>
               <div className="flex items-center justify-between gap-3 border-t border-line/60 py-1 pt-2">
                 <div className="min-w-0">
-                  <div className="text-xs font-medium text-paper">执行命令前需人工审批</div>
+                  <div className="text-xs font-medium text-paper">命令执行前人工审批</div>
                   <div className="text-[11px] text-mist">
-                    默认关闭（隔离容器内免审批自动执行）；开启后每次 <code className="font-mono">sandbox_exec</code> 都会弹出确认卡片。
+                    默认免审批自动执行，开启后每次命令弹出确认。
                   </div>
                 </div>
                 <Switch
@@ -322,8 +370,8 @@ export function AssistantSettingsDialog({
         <div className="space-y-2 rounded-xl border border-line bg-panel-2/40 p-3">
           <div className="flex items-center justify-between gap-2">
             <div>
-              <div className="text-xs font-semibold text-paper">快捷模型预设（聊天顶栏切换）</div>
-              <div className="text-[11px] text-mist">配置多个场景模型（如深度推理、多模态视觉），用户可在会话中一键切换。</div>
+              <div className="text-xs font-semibold text-paper">快捷模型预设</div>
+              <div className="text-[11px] text-mist">支持在聊天顶栏一键切换场景模型。</div>
             </div>
             <Button type="button" variant="line" size="sm" disabled={!accounts.length || form.modelPresets.length >= 8} onClick={addPreset}>
               <Plus size={13} /> 添加预设
@@ -446,8 +494,8 @@ export function AssistantSettingsDialog({
           </Field>
         </div>
 
-        <div className="text-[11px] leading-5 text-mist-soft">
-          模型与密钥来自现有上游账号或代理网关。助手只按当前管理员的权限调用接口；写操作及带副作用的外部工具会先暂停并等待审批。
+        <div className="text-[11px] text-mist-soft">
+          所有调用均受当前账号权限控制，写操作需人工审批。
         </div>
       </div>
     </Dialog>

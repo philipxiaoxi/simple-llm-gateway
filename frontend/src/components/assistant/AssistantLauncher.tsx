@@ -129,13 +129,13 @@ function DraggableLauncher({ storageKey, streaming, onOpen }: { storageKey: stri
           top: `calc(${placed.y * 100}% - var(--assistant-size) * ${placed.y})`,
         }}
         className={cn(
-          'liquid-pill group pointer-events-auto absolute h-[var(--assistant-size)] w-[var(--assistant-size)] touch-none select-none rounded-full border-signal/35 text-signal hover:border-signal/60 hover:bg-transparent hover:shadow-glow-soft active:scale-95 md:h-[var(--assistant-size)] md:w-[var(--assistant-size)]',
+          'liquid-pill group pointer-events-auto absolute h-[var(--assistant-size)] w-[var(--assistant-size)] touch-none select-none rounded-full border-signal/35 text-signal transition-transform hover:scale-[1.03] hover:border-signal/60 hover:bg-transparent hover:shadow-glow-soft active:scale-95 md:h-[var(--assistant-size)] md:w-[var(--assistant-size)]',
           dragging ? 'cursor-grabbing ring-2 ring-signal/50' : 'cursor-grab',
         )}
       >
-        <span className="pointer-events-none absolute inset-0 rounded-full bg-signal/12 opacity-75 blur-md transition-opacity group-hover:opacity-100" aria-hidden="true" />
-        <span className="relative flex h-9 w-9 items-center justify-center rounded-full bg-gradient-to-br from-signal/25 via-transparent to-info/15 shadow-[inset_0_1px_0_rgba(255,255,255,0.16)] lg:h-10 lg:w-10">
-          <Sparkles size={19} />
+        <span className="pointer-events-none absolute inset-0 rounded-full bg-gradient-to-tr from-signal/15 via-transparent to-info/15 opacity-80 transition-opacity group-hover:opacity-100" aria-hidden="true" />
+        <span className="relative flex h-9 w-9 items-center justify-center rounded-full border border-signal/20 bg-gradient-to-br from-signal/22 via-transparent to-info/15 shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] lg:h-10 lg:w-10">
+          <Sparkles size={18} />
         </span>
         {streaming ? (
           <span className="absolute right-0 top-0 flex h-3.5 w-3.5">

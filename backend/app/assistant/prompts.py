@@ -30,6 +30,7 @@ def build_system_prompt(
     disclosed_skills: list[dict[str, Any]] | None = None,
     sandbox_enabled: bool = False,
     sandbox_network: bool = False,
+    execution_mode: str = "approval",
 ) -> str:
     base = (custom_prompt or "").strip() or DEFAULT_SYSTEM_PROMPT
     context_lines = [
@@ -95,14 +96,26 @@ def build_system_prompt(
         else "10. 当前会话用户未向你披露任何站内 Skill；如任务需要特定技能规范，可提醒用户在聊天栏按需勾选披露对应 Skill。"
     )
 
+    is_auto = str(execution_mode or "").strip().lower() == "auto"
+    api_approval_rule = (
+        "3. 当前处于「Auto 自动模式」：你拥有权限的只读接口与写操作接口均会直接自动执行，无需等待审批；但删除/重置等破坏性操作务必仅在用户明确要求时执行，并清晰汇报结果。"
+        if is_auto
+        else "3. 当前处于「审批模式」：只读接口（含只读查询类 POST）直接执行；写操作会暂停并生成审批卡片，用户在界面上确认后才会执行。审批前不要声称操作已经完成。"
+    )
+    mcp_approval_rule = (
+        "5. 当前处于「Auto 自动模式」：已授权的 MCP 与外部 SDK 工具（含写操作及 side_effects=true 工具）均会直接执行；外部 SDK 若显示离线，请提示用户先启动对应 Worker 实例。"
+        if is_auto
+        else "5. mcp_call 中只读工具及创建类内置能力直接执行；破坏性操作及声明了 side_effects=true 的外部 SDK 工具会生成审批卡片。外部 SDK 若显示离线，请提示用户先启动对应 Worker 实例。"
+    )
+
     return f"""{base}
 
 ## 工具使用方式
 1. 先判断用户要做什么。需要站内数据或操作时，用 api_search 搜索接口，关键词用中文功能名。
 2. 找到候选接口后，用 api_describe 读取参数和请求体示例，再用 api_call 调用；支持文件上传的接口直接传 attachment_id。
-3. 只读接口（含只读查询类 POST）直接执行；写操作会暂停并生成审批卡片，用户在界面上确认后才会执行。审批前不要声称操作已经完成。
+{api_approval_rule}
 4. MCP 广场能力与外部 SDK 服务可参考下方「能力索引」，用 mcp_search（支持 include_schema=true 一步拿参数）、mcp_describe 查看参数、mcp_call 调用；助手直接使用当前账号权限，不需要用户配置 MCP Key。
-5. mcp_call 中只读工具及创建类内置能力直接执行；破坏性操作及声明了 side_effects=true 的外部 SDK 工具会生成审批卡片。外部 SDK 若显示离线，请提示用户先启动对应 Worker 实例。
+{mcp_approval_rule}
 6. 接口返回错误时，根据错误信息修正参数；不要重复调用同一个失败请求。
 7. 用户要求打开页面时，用 ui_navigate（可携带 query 参数定位筛选）。常用页面见下方目录。
 8. 任务型接口（抖音下载、图片/视频生成、文档解析、离线下载）提交后返回任务 id，优先调用 task_wait 等待完成并直接交付最终结果。

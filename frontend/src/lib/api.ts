@@ -1099,11 +1099,14 @@ export type AssistantContextStats = {
   compacted?: boolean
 }
 
+export type AssistantExecutionMode = 'approval' | 'auto'
+
 export type AssistantConversation = {
   id: string
   title: string
   override_account_id?: number | null
   override_model?: string
+  execution_mode?: AssistantExecutionMode
   enabled_skills?: string[]
   context?: AssistantContextStats | null
   attachments?: AssistantAttachment[]
@@ -1132,6 +1135,7 @@ export type AssistantSettings = {
   allow_sandbox?: boolean
   sandbox_allow_network?: boolean
   sandbox_require_approval?: boolean
+  default_execution_mode?: AssistantExecutionMode
   sandbox_configured?: boolean
   sandbox_image?: string
   model_presets?: AssistantModelPreset[]
@@ -1221,8 +1225,8 @@ export const api = {
     request<{ items: AssistantSuggestion[]; source: string }>('/api/admin/assistant/suggestions'),
   assistantConversation: (id: string) =>
     request<AssistantConversation>(`/api/admin/assistant/conversations/${id}`),
-  createAssistantConversation: (payload: { title?: string } = {}) =>
-    request<AssistantConversationSummary>('/api/admin/assistant/conversations', {
+  createAssistantConversation: (payload: { title?: string; execution_mode?: AssistantExecutionMode } = {}) =>
+    request<AssistantConversationSummary & { execution_mode?: AssistantExecutionMode }>('/api/admin/assistant/conversations', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
@@ -1233,6 +1237,7 @@ export const api = {
       preset_id?: string
       override_account_id?: number | null
       override_model?: string
+      execution_mode?: AssistantExecutionMode
       enabled_skills?: string[]
     },
   ) =>
@@ -1241,6 +1246,7 @@ export const api = {
       title: string
       override_account_id: number | null
       override_model: string
+      execution_mode?: AssistantExecutionMode
       enabled_skills?: string[]
     }>(
       `/api/admin/assistant/conversations/${id}`,

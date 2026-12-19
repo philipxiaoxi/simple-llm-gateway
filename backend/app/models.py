@@ -1661,6 +1661,7 @@ class AssistantSettings(Base):
     allow_sandbox: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     sandbox_allow_network: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     sandbox_require_approval: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    default_execution_mode: Mapped[str] = mapped_column(String(16), default="approval", nullable=False)
     model_presets_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
     updated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
@@ -1693,6 +1694,7 @@ class AssistantConversation(Base):
     title: Mapped[str] = mapped_column(String(200), default="新对话", nullable=False)
     override_account_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     override_model: Mapped[str] = mapped_column(String(256), default="", nullable=False)
+    execution_mode: Mapped[str] = mapped_column(String(16), default="", nullable=False)
     enabled_skills_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
     context_summary: Mapped[str] = mapped_column(Text, default="", nullable=False)
     summary_until_message_id: Mapped[int] = mapped_column(Integer, default=0, nullable=False)

@@ -138,8 +138,7 @@ export function AssistantHistoryDialog({
           <span className="flex h-12 w-12 items-center justify-center rounded-2xl border border-line bg-panel-2 text-mist">
             <MessageSquare size={20} />
           </span>
-          <div className="text-sm text-paper">还没有对话</div>
-          <div className="text-xs text-mist">发一条消息，助手会把它保存成连续对话。</div>
+          <div className="text-sm text-paper">暂无对话记录</div>
         </div>
       )}
     </Dialog>

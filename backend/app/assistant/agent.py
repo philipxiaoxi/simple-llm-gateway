@@ -31,6 +31,7 @@ from app.assistant.store import (
     LEGACY_SYSTEM_PROMPTS,
     append_message,
     conversation_title_from_text,
+    effective_execution_mode,
     get_conversation,
     load_llm_messages,
     settings_row,
@@ -333,6 +334,7 @@ async def _run_tool_with_progress(
     public_origin: str,
     progress_queue: asyncio.Queue[Event],
     allowed_skill_slugs: set[str] | None = None,
+    execution_mode: str = "approval",
 ) -> dict[str, Any]:
     if argument_error:
         return {
@@ -374,6 +376,7 @@ async def _run_tool_with_progress(
             public_origin=public_origin,
             on_progress=_on_progress,
             allowed_skill_slugs=allowed_skill_slugs,
+            execution_mode=execution_mode,
         )
     except Exception as error:  # noqa: BLE001
         return {
@@ -407,8 +410,10 @@ async def run_turn(
     session = factory()
     try:
         conversation = get_conversation(session, admin_id, conversation_id)
+        settings = settings_row(session, create=False)
         override_account_id = getattr(conversation, "override_account_id", None) if conversation else None
         override_model = (getattr(conversation, "override_model", "") or "") if conversation else ""
+        execution_mode = effective_execution_mode(conversation, settings)
     finally:
         session.close()
     if conversation is None:
@@ -461,6 +466,7 @@ async def run_turn(
         "user_message_id": user_message_id,
         "title": title,
         "model": runtime.model,
+        "execution_mode": execution_mode,
         "continuation": continuation,
     }
 
@@ -495,6 +501,7 @@ async def run_turn(
         disclosed_skills=disclosed_skills,
         sandbox_enabled=runtime.sandbox_enabled,
         sandbox_network=runtime.sandbox_allow_network,
+        execution_mode=execution_mode,
     )
     tool_defs = build_tool_defs(
         has_disclosed_skills=bool(allowed_skill_slugs),
@@ -710,6 +717,7 @@ async def run_turn(
                             public_origin=public_origin,
                             progress_queue=progress_queue,
                             allowed_skill_slugs=allowed_skill_slugs,
+                            execution_mode=execution_mode,
                         )
                     )
                     for call, name, arguments, arg_err in parsed_calls
@@ -805,6 +813,7 @@ async def run_turn(
                             public_origin=public_origin,
                             progress_queue=progress_queue,
                             allowed_skill_slugs=allowed_skill_slugs,
+                            execution_mode=execution_mode,
                         )
                         if next_outcome.get("kind") == "approval":
                             yield "approval_required", {
@@ -879,6 +888,7 @@ async def run_turn(
                             public_origin=public_origin,
                             progress_queue=progress_queue,
                             allowed_skill_slugs=allowed_skill_slugs,
+                            execution_mode=execution_mode,
                         )
                     )
                     while not task.done():

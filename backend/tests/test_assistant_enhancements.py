@@ -782,3 +782,113 @@ def test_context_compaction_budget_and_loop_guard(
     assert len(tool_results) == 3
     assert "已阻止重复调用" in tool_results[2]["error"]
 
+
+def test_execution_mode_auto_vs_approval(
+    client: TestClient, auth_headers: dict[str, str], monkeypatch
+) -> None:
+    account_id, conv_approval = _setup_assistant(client, auth_headers)
+
+    # 1. 全局默认应为 approval，且校验非法值
+    settings = client.get("/api/admin/assistant/settings", headers=auth_headers).json()
+    assert settings["default_execution_mode"] == "approval"
+
+    bad = client.put(
+        "/api/admin/assistant/settings",
+        headers=auth_headers,
+        json={"default_execution_mode": "yolo"},
+    )
+    assert bad.status_code == 400
+
+    # 2. 审批模式下：写操作 api_call 暂停并生成审批卡片
+    from app.assistant import agent
+
+    async def write_key_chat(account, messages, model, stream, extra, api_key):
+        # 第一轮发起写接口调用，若拿到工具结果则总结返回
+        has_tool_result = any(m.get("role") == "tool" for m in messages)
+        if not has_tool_result:
+            return FakeStream(
+                [
+                    _tool_call_chunk(
+                        "call_create_key",
+                        "api_call",
+                        json.dumps(
+                            {
+                                "api_id": "POST /api/admin/keys",
+                                "body": {
+                                    "name": "assistant-mode-test-key",
+                                    "account_id": account_id,
+                                },
+                                "reason": "创建测试 API Key",
+                            }
+                        ),
+                    )
+                ]
+            )
+        return FakeStream(_text_chunks("已自动创建测试 Key。"))
+
+    monkeypatch.setattr(agent, "call_chat", write_key_chat)
+
+    with client.stream(
+        "POST",
+        f"/api/admin/assistant/conversations/{conv_approval}/messages",
+        headers=auth_headers,
+        json={"content": "帮我创建一个测试 key"},
+    ) as resp:
+        assert resp.status_code == 200, resp.text
+        approval_events = _parse_sse("".join(resp.iter_text()))
+
+    assert any(name == "approval_required" for name, _ in approval_events)
+    done_approval = next(data for name, data in approval_events if name == "done")
+    assert done_approval["awaiting_approval"] is True
+
+    # 3. Auto 模式下：同类写操作免审批直接执行并触发 invalidate
+    conv_auto_resp = client.post(
+        "/api/admin/assistant/conversations",
+        headers=auth_headers,
+        json={"title": "Auto 测试", "execution_mode": "auto"},
+    )
+    assert conv_auto_resp.status_code == 201, conv_auto_resp.text
+    conv_auto = conv_auto_resp.json()["id"]
+    assert conv_auto_resp.json()["execution_mode"] == "auto"
+
+    with client.stream(
+        "POST",
+        f"/api/admin/assistant/conversations/{conv_auto}/messages",
+        headers=auth_headers,
+        json={"content": "直接帮我创建一个测试 key"},
+    ) as resp:
+        assert resp.status_code == 200, resp.text
+        auto_events = _parse_sse("".join(resp.iter_text()))
+
+    assert not any(name == "approval_required" for name, _ in auto_events)
+    tool_res = next(data for name, data in auto_events if name == "tool_result")
+    assert tool_res["ok"] is True
+    assert tool_res["name"] == "api_call"
+    inv_events = [data for name, data in auto_events if name == "invalidate"]
+    assert any("keys" in (ev.get("keys") or []) for ev in inv_events)
+    done_auto = next(data for name, data in auto_events if name == "done")
+    assert done_auto["awaiting_approval"] is False
+
+    # 4. 支持在会话中随时 PATCH 切回审批模式，以及更新全局默认模式
+    patched = client.patch(
+        f"/api/admin/assistant/conversations/{conv_auto}",
+        headers=auth_headers,
+        json={"execution_mode": "approval"},
+    )
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["execution_mode"] == "approval"
+
+    detail = client.get(
+        f"/api/admin/assistant/conversations/{conv_auto}", headers=auth_headers
+    ).json()
+    assert detail["execution_mode"] == "approval"
+
+    updated_settings = client.put(
+        "/api/admin/assistant/settings",
+        headers=auth_headers,
+        json={"default_execution_mode": "auto"},
+    )
+    assert updated_settings.status_code == 200
+    assert updated_settings.json()["default_execution_mode"] == "auto"
+
+

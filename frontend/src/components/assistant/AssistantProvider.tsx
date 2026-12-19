@@ -9,6 +9,7 @@ import {
   type AssistantContextStats,
   type AssistantConversation,
   type AssistantConversationSummary,
+  type AssistantExecutionMode,
   type AssistantMessage,
   type AssistantModelPreset,
   type AssistantSettings,
@@ -113,6 +114,7 @@ type AssistantContextValue = {
   presets: AssistantModelPreset[]
   activeModel: string
   overrideModel: string
+  executionMode: AssistantExecutionMode
   enabledSkills: string[]
   contextStats: AssistantContextStats | null
   compacting: boolean
@@ -133,6 +135,7 @@ type AssistantContextValue = {
   uploadFiles: (files: FileList | File[]) => Promise<void>
   removeAttachment: (id: string) => Promise<void>
   switchModelPreset: (presetId: string) => Promise<void>
+  switchExecutionMode: (mode: AssistantExecutionMode) => Promise<void>
   toggleDisclosedSkill: (slug: string) => Promise<void>
   clearDisclosedSkills: () => Promise<void>
   compactContext: () => Promise<void>
@@ -179,6 +182,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   const [draft, setDraft] = useState(initial.draft)
   const [title, setTitle] = useState('新对话')
   const [overrideModel, setOverrideModel] = useState('')
+  const [modeOverride, setModeOverride] = useState<AssistantExecutionMode | null>(null)
   const [enabledSkills, setEnabledSkills] = useState<string[]>([])
   const [contextStats, setContextStats] = useState<AssistantContextStats | null>(null)
   const [compacting, setCompacting] = useState(false)
@@ -471,6 +475,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       if (activeConvRef.current !== id) return
       setTitle(fresh.title)
       setOverrideModel(fresh.override_model || '')
+      setModeOverride(fresh.execution_mode ?? null)
       setEnabledSkills(fresh.enabled_skills ?? [])
       setContextStats(fresh.context ?? null)
       setMessages(serverMessages(fresh))
@@ -539,6 +544,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
         setConversationId(data.id)
         setTitle(data.title)
         setOverrideModel(data.override_model || '')
+        setModeOverride(data.execution_mode ?? null)
         setEnabledSkills(data.enabled_skills ?? [])
         setContextStats(data.context ?? null)
         setMessages(serverMessages(data))
@@ -609,6 +615,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
     setConversationId(null)
     setTitle('新对话')
     setOverrideModel('')
+    setModeOverride(null)
     setEnabledSkills([])
     setContextStats(null)
     setMessages([])
@@ -704,6 +711,30 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
     }
   }, [compacting, streaming])
 
+  const executionMode: AssistantExecutionMode =
+    modeOverride ?? settingsQuery.data?.default_execution_mode ?? 'approval'
+
+  const switchExecutionMode = useCallback(
+    async (mode: AssistantExecutionMode) => {
+      const prev = modeOverride
+      setModeOverride(mode)
+      const activeId = activeConvRef.current
+      if (!activeId) {
+        notifyOk(mode === 'auto' ? '已切换为 Auto 自动模式' : '已切换为审批模式')
+        return
+      }
+      try {
+        const updated = await api.updateAssistantConversation(activeId, { execution_mode: mode })
+        if (updated.execution_mode) setModeOverride(updated.execution_mode)
+        notifyOk(mode === 'auto' ? '已切换为 Auto 自动模式' : '已切换为审批模式')
+      } catch (caught) {
+        setModeOverride(prev)
+        notifyBad(caught instanceof Error ? caught.message : '切换执行模式失败')
+      }
+    },
+    [modeOverride],
+  )
+
   const switchModelPreset = useCallback(
     async (presetId: string) => {
       let activeId = activeConvRef.current
@@ -739,10 +770,13 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       let activeId = conversationId
       if (!activeId) {
         try {
-          const created = await api.createAssistantConversation()
+          const created = await api.createAssistantConversation(
+            modeOverride ? { execution_mode: modeOverride } : {},
+          )
           activeId = created.id
           setConversationId(activeId)
           setTitle(created.title)
+          if (created.execution_mode) setModeOverride(created.execution_mode)
           if (enabledSkills.length) {
             await api.updateAssistantConversation(activeId, { enabled_skills: enabledSkills })
           }
@@ -794,6 +828,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
             page: buildPageContext(),
             attachment_ids: currentAttachments.map((item) => item.id),
             skills: skills?.length ? skills : undefined,
+            execution_mode: executionMode,
           },
           {
             signal: controller.signal,
@@ -839,6 +874,8 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       buildPageContext,
       conversationId,
       enabledSkills,
+      executionMode,
+      modeOverride,
       pendingAttachments,
       refreshConversations,
       streaming,
@@ -1082,6 +1119,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       presets,
       activeModel,
       overrideModel,
+      executionMode,
       enabledSkills,
       contextStats,
       compacting,
@@ -1102,6 +1140,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       uploadFiles,
       removeAttachment,
       switchModelPreset,
+      switchExecutionMode,
       toggleDisclosedSkill,
       clearDisclosedSkills,
       compactContext,
@@ -1126,6 +1165,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       presets,
       activeModel,
       overrideModel,
+      executionMode,
       enabledSkills,
       contextStats,
       compacting,
@@ -1146,6 +1186,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       uploadFiles,
       removeAttachment,
       switchModelPreset,
+      switchExecutionMode,
       toggleDisclosedSkill,
       clearDisclosedSkills,
       compactContext,

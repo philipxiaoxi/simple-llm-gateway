@@ -6,21 +6,24 @@ import {
   BookOpen,
   Check,
   CheckCircle2,
+  ChevronDown,
   Clock3,
+  Ellipsis,
   FolderOpen,
   History,
   ImageIcon,
   Loader2,
-  MessageCircle,
   Minimize2,
   Paperclip,
   RotateCcw,
   Search,
   Settings2,
+  ShieldCheck,
   Sparkles,
   Square,
   SquarePen,
   X,
+  Zap,
 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
@@ -36,8 +39,8 @@ import { MessageBubble } from './MessageBubble'
 
 const FALLBACK_SUGGESTIONS: AssistantSuggestion[] = [
   { label: '打开 MCP 广场', prompt: '帮我打开 MCP 广场' },
-  { label: '查看最近的日志', prompt: '帮我看看最近的请求日志' },
-  { label: '查看外部 SDK 服务', prompt: '列出当前在线的外部 SDK 服务和可用工具' },
+  { label: '查看最近请求日志', prompt: '帮我看看最近的请求日志' },
+  { label: '列出在线外部 SDK', prompt: '列出当前在线的外部 SDK 服务和可用工具' },
   { label: '检索知识库', prompt: '在知识库里检索：' },
 ]
 
@@ -64,6 +67,7 @@ export function AssistantPanel() {
     settingsLoading,
     presets,
     activeModel,
+    executionMode,
     enabledSkills,
     contextStats,
     compacting,
@@ -84,6 +88,7 @@ export function AssistantPanel() {
     uploadFiles,
     removeAttachment,
     switchModelPreset,
+    switchExecutionMode,
     toggleDisclosedSkill,
     clearDisclosedSkills,
     compactContext,
@@ -97,6 +102,8 @@ export function AssistantPanel() {
   const [historyOpen, setHistoryOpen] = useState(false)
   const [filesOpen, setFilesOpen] = useState(false)
   const [skillsOpen, setSkillsOpen] = useState(false)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [modelMenuOpen, setModelMenuOpen] = useState(false)
   const [skillFilter, setSkillFilter] = useState('')
   const [dragging, setDragging] = useState(false)
   const [nearBottom, setNearBottom] = useState(true)
@@ -107,6 +114,7 @@ export function AssistantPanel() {
   const lastScrollTopRef = useRef(0)
   const inputRef = useRef<HTMLTextAreaElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const headerRef = useRef<HTMLElement | null>(null)
 
   const configured = Boolean(settings?.configured)
   const hasMessages = messages.length > 0
@@ -139,6 +147,7 @@ export function AssistantPanel() {
       void queryClient.invalidateQueries({ queryKey: ['assistant', 'files', conversationId] })
     }
   }, [streaming, open, conversationId, queryClient])
+
   const allSkills = useMemo(() => skillsQuery.data?.items ?? [], [skillsQuery.data?.items])
   const filteredSkills = useMemo(() => {
     const q = skillFilter.trim().toLowerCase()
@@ -153,20 +162,63 @@ export function AssistantPanel() {
     () => new Map(allSkills.map((skill) => [skill.slug, skill.name])),
     [allSkills],
   )
-  const suggestions =
-    suggestionsQuery.data?.items?.length ? suggestionsQuery.data.items.slice(0, 6) : FALLBACK_SUGGESTIONS
+  const suggestions = suggestionsQuery.data?.items?.length
+    ? suggestionsQuery.data.items.slice(0, 4)
+    : FALLBACK_SUGGESTIONS
 
   useEffect(() => {
     if (!open) return
-    const timer = window.setTimeout(() => inputRef.current?.focus(), 120)
-    return () => window.clearTimeout(timer)
+    if (window.matchMedia('(min-width: 1024px)').matches) {
+      const timer = window.setTimeout(() => inputRef.current?.focus(), 140)
+      return () => window.clearTimeout(timer)
+    }
   }, [open])
+
+  // 移动端全屏打开助手时，同步状态栏 theme-color 与面板纯色顶栏一致，关闭后恢复
+  useEffect(() => {
+    if (!open || window.matchMedia('(min-width: 1024px)').matches) return
+    const meta = document.querySelector('meta[name="theme-color"]')
+    if (!meta) return
+    const previous = meta.getAttribute('content')
+    const panelColor = getComputedStyle(document.documentElement)
+      .getPropertyValue('--color-panel')
+      .trim()
+    if (panelColor) meta.setAttribute('content', panelColor)
+    return () => {
+      if (previous !== null) meta.setAttribute('content', previous)
+    }
+  }, [open])
+
+  // Auto-resize composer textarea cleanly between 1 line and 144px
+  useEffect(() => {
+    const node = inputRef.current
+    if (!node) return
+    node.style.height = 'auto'
+    node.style.height = `${Math.min(node.scrollHeight, 144)}px`
+  }, [draft, open])
+
+  // Close header popovers on outside pointerdown
+  useEffect(() => {
+    if (!menuOpen && !modelMenuOpen) return
+    const handlePointer = (event: PointerEvent) => {
+      if (headerRef.current?.contains(event.target as Node)) return
+      setMenuOpen(false)
+      setModelMenuOpen(false)
+    }
+    window.addEventListener('pointerdown', handlePointer)
+    return () => window.removeEventListener('pointerdown', handlePointer)
+  }, [menuOpen, modelMenuOpen])
 
   useEffect(() => {
     if (!open) return
     const handler = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
-      if (settingsOpen || historyOpen) return
+      if (settingsOpen || historyOpen || filesOpen) return
+      if (menuOpen || modelMenuOpen) {
+        setMenuOpen(false)
+        setModelMenuOpen(false)
+        return
+      }
       if (skillsOpen) {
         setSkillsOpen(false)
         return
@@ -175,7 +227,7 @@ export function AssistantPanel() {
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
-  }, [open, setOpen, settingsOpen, historyOpen, skillsOpen])
+  }, [open, setOpen, settingsOpen, historyOpen, filesOpen, skillsOpen, menuOpen, modelMenuOpen])
 
   useEffect(() => {
     const node = scrollRef.current
@@ -223,7 +275,12 @@ export function AssistantPanel() {
     return () => observer.disconnect()
   }, [hasMessages])
 
-  const canSend = (Boolean(draft.trim()) || pendingAttachments.length > 0) && !streaming && configured && !hasPendingApproval && !uploadingAttachments
+  const canSend =
+    (Boolean(draft.trim()) || pendingAttachments.length > 0) &&
+    !streaming &&
+    configured &&
+    !hasPendingApproval &&
+    !uploadingAttachments
 
   const submit = () => {
     if (!canSend) return
@@ -239,8 +296,17 @@ export function AssistantPanel() {
     inputRef.current?.focus()
   }
 
-  const activePresetId =
-    presets.find((item) => item.model === activeModel && !item.is_default)?.id ?? 'default'
+  const activePreset =
+    presets.find((item) => item.model === activeModel && !item.is_default) ??
+    presets.find((item) => item.is_default) ??
+    presets[0]
+  const activePresetId = activePreset?.id ?? 'default'
+  const headerTitle =
+    hasMessages && title && title !== '新对话' ? title : '站点助手'
+  const contextPct = contextStats ? Math.min(100, Math.round(contextStats.usage_ratio * 100)) : 0
+  const showMenuDot = Boolean(
+    sandboxRunning || (contextStats && contextStats.usage_ratio >= 0.8),
+  )
 
   return (
     <AnimatePresence>
@@ -249,7 +315,7 @@ export function AssistantPanel() {
           <motion.button
             type="button"
             aria-label="关闭助手"
-            className="fixed inset-0 z-30 bg-black/45 backdrop-blur-[2px] lg:hidden"
+            className="fixed inset-0 z-30 bg-black/55 backdrop-blur-[3px] lg:hidden"
             initial={reduce ? false : { opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
@@ -274,166 +340,333 @@ export function AssistantPanel() {
               }
             }}
             className={cn(
-              'fixed inset-0 z-40 flex h-[100dvh] flex-col overflow-hidden border-line bg-panel text-paper',
-              'lg:inset-auto lg:bottom-6 lg:right-6 lg:h-[min(780px,calc(100dvh-3rem))] lg:w-[440px] lg:rounded-2xl lg:border lg:shadow-floating',
+              'assistant-panel-shell fixed inset-0 z-40 flex h-[100dvh] flex-col overflow-hidden text-paper',
+              'lg:inset-auto lg:bottom-5 lg:right-5 lg:h-[min(800px,calc(100dvh-2.5rem))] lg:w-[452px] lg:rounded-[22px] lg:border lg:border-line/90 lg:shadow-floating',
             )}
-            initial={reduce ? false : { opacity: 0, y: 18, scale: 0.985 }}
+            initial={reduce ? false : { opacity: 0, y: 16, scale: 0.985 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={reduce ? { opacity: 0 } : { opacity: 0, y: 14, scale: 0.985 }}
-            transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+            exit={reduce ? { opacity: 0 } : { opacity: 0, y: 12, scale: 0.985 }}
+            transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
           >
+            {/* 顶部微光边界线（桌面悬浮舱） */}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 top-0 z-20 hidden h-px bg-gradient-to-r from-transparent via-signal/45 to-info/30 lg:block"
+            />
+
             {dragging ? (
-              <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center bg-panel/90 backdrop-blur-sm">
-                <div className="rounded-2xl border-2 border-dashed border-signal/60 bg-signal/10 px-6 py-5 text-center">
-                  <Paperclip size={24} className="mx-auto text-signal" />
-                  <div className="mt-2 text-sm font-medium text-paper">松开即可上传文件或图片</div>
-                  <div className="mt-0.5 text-xs text-mist">支持外部 SDK、文档解析、OCR 与多模态看图</div>
+              <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center bg-panel/90 backdrop-blur-md">
+                <div className="rounded-2xl border border-dashed border-signal/60 bg-signal/10 px-7 py-6 text-center">
+                  <Paperclip size={22} className="mx-auto text-signal" />
+                  <div className="mt-2.5 text-sm font-medium text-paper">松开上传文件</div>
                 </div>
               </div>
             ) : null}
 
-            <header className="relative shrink-0 overflow-hidden border-b border-line-strong bg-panel-2 px-4 pb-3 pt-[calc(0.75rem+var(--safe-top))] lg:pt-3">
-              <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_20%_0%,rgba(200,245,66,0.14),transparent_58%),radial-gradient(circle_at_90%_10%,rgba(110,200,255,0.12),transparent_48%)]" />
-              <div className="relative flex items-center gap-3">
-                <span className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-signal/30 bg-gradient-to-br from-signal/25 via-panel-2 to-info/15 text-signal shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]">
-                  <Sparkles size={18} />
+            {/* 移动端纯色不透明顶栏（顺应 iOS 26/27 状态栏采样，避免双重模糊）；桌面端磨砂玻璃 */}
+            <header
+              ref={headerRef}
+              className="relative z-20 shrink-0 border-b border-line/70 bg-panel px-3.5 pb-2.5 pt-[calc(var(--safe-top)+0.85rem)] lg:bg-panel/80 lg:px-4 lg:pt-3 lg:backdrop-blur-xl"
+            >
+              <div className="flex items-center gap-2.5">
+                <span className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-signal/25 bg-gradient-to-br from-signal/18 via-panel-2 to-info/12 text-signal shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]">
+                  <Sparkles size={15} />
                   <span
                     className={cn(
-                      'absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full border-2 border-panel',
-                      streaming ? 'animate-pulse bg-signal' : 'bg-signal',
+                      'absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full border-[1.5px] border-panel',
+                      streaming || reconnecting ? 'animate-pulse bg-signal' : 'bg-ok',
                     )}
                   />
                 </span>
+
                 <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
-                    <h2 className="truncate text-sm font-semibold tracking-wide">站点助手</h2>
-                    {presets.length > 1 ? (
-                      <select
-                        aria-label="切换对话模型预设"
-                        value={activePresetId}
-                        disabled={streaming}
-                        onChange={(event) => void switchModelPreset(event.target.value)}
-                        className="max-w-[140px] truncate rounded-full border border-line bg-ink/60 px-2 py-0.5 font-mono text-[10px] text-paper outline-none transition-colors hover:border-signal/40 disabled:opacity-50"
+                  <div className="flex items-center gap-1.5">
+                    <h2 className="truncate text-[14px] font-semibold tracking-tight text-paper">
+                      {headerTitle}
+                    </h2>
+                  </div>
+                  <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-mist-soft">
+                    {reconnecting ? (
+                      <span className="inline-flex items-center gap-1 text-signal">
+                        <Loader2 size={10} className="animate-spin" />
+                        恢复现场中
+                      </span>
+                    ) : streaming ? (
+                      <span className="inline-flex min-w-0 items-center gap-1 text-signal">
+                        <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-signal" />
+                        <span className="truncate">{stage || '正在响应'}</span>
+                      </span>
+                    ) : presets.length > 1 ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuOpen(false)
+                          setModelMenuOpen((v) => !v)
+                        }}
+                        className="group inline-flex max-w-[190px] items-center gap-1 rounded-full bg-elevate px-2 py-0.5 font-mono text-[10px] text-mist transition-colors hover:bg-elevate-strong hover:text-paper"
                       >
-                        {presets.map((preset) => (
-                          <option key={preset.id} value={preset.id}>
-                            {preset.label} · {preset.model}
-                          </option>
-                        ))}
-                      </select>
+                        <span className="truncate">{activePreset?.label || activeModel}</span>
+                        <ChevronDown
+                          size={10}
+                          className={cn(
+                            'shrink-0 opacity-70 transition-transform',
+                            modelMenuOpen && 'rotate-180',
+                          )}
+                        />
+                      </button>
                     ) : activeModel ? (
-                      <span className="hidden max-w-[140px] truncate rounded-full border border-line bg-ink/50 px-2 py-0.5 font-mono text-[10px] text-mist-soft sm:inline">
+                      <span className="max-w-[190px] truncate font-mono text-[10px] text-mist-soft">
                         {activeModel}
                       </span>
-                    ) : null}
-                  </div>
-                  <div className="mt-0.5 truncate text-[11px] text-mist-soft">
-                    {reconnecting
-                      ? '正在恢复后台任务现场…'
-                      : streaming
-                        ? stage || '正在处理'
-                        : title && title !== '新对话'
-                          ? title
-                          : '调用站内接口、MCP 与外部 SDK'}
+                    ) : (
+                      <span>未配置模型</span>
+                    )}
                   </div>
                 </div>
+
                 <div className="flex shrink-0 items-center gap-0.5">
-                  {lastConversation && !streaming ? (
+                  {hasMessages ? (
                     <button
                       type="button"
-                      aria-label="回到上一次对话"
-                      title={`回到上一次对话：${lastConversation.title}`}
-                      className="flex h-8 w-8 items-center justify-center rounded-md text-mist transition-colors hover:bg-elevate hover:text-paper"
-                      onClick={() => void loadConversation(lastConversation.id)}
+                      aria-label="新建对话"
+                      title="新建对话"
+                      disabled={streaming}
+                      className="flex h-8 w-8 items-center justify-center rounded-lg text-mist transition-colors hover:bg-elevate hover:text-paper disabled:opacity-35"
+                      onClick={() => {
+                        setMenuOpen(false)
+                        setModelMenuOpen(false)
+                        newConversation()
+                      }}
                     >
-                      <RotateCcw size={16} />
-                    </button>
-                  ) : null}
-                  {conversationId ? (
-                    <button
-                      type="button"
-                      aria-label="会话文件与工作区"
-                      title={sandboxRunning ? '会话文件暂存区与沙箱工作区（终端运行中）' : '会话文件暂存区与沙箱工作区'}
-                      className="relative flex h-8 w-8 items-center justify-center rounded-md text-mist transition-colors hover:bg-elevate hover:text-paper"
-                      onClick={() => setFilesOpen(true)}
-                    >
-                      <FolderOpen size={16} />
-                      {sandboxRunning ? (
-                        <span className="absolute bottom-1 left-1 h-2 w-2 rounded-full border border-panel bg-ok" />
-                      ) : null}
-                      {stagedFilesCount > 0 ? (
-                        <span className="absolute right-0.5 top-0.5 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-signal px-1 font-mono text-[9px] font-semibold text-on-signal">
-                          {stagedFilesCount > 9 ? '9+' : stagedFilesCount}
-                        </span>
-                      ) : null}
+                      <SquarePen size={15} />
                     </button>
                   ) : null}
                   <button
                     type="button"
                     aria-label="对话记录"
                     title="对话记录"
-                    className="flex h-8 w-8 items-center justify-center rounded-md text-mist transition-colors hover:bg-elevate hover:text-paper"
-                    onClick={() => setHistoryOpen(true)}
+                    className="flex h-8 w-8 items-center justify-center rounded-lg text-mist transition-colors hover:bg-elevate hover:text-paper"
+                    onClick={() => {
+                      setMenuOpen(false)
+                      setModelMenuOpen(false)
+                      setHistoryOpen(true)
+                    }}
                   >
                     <History size={16} />
                   </button>
-                  {canManage ? (
-                    <button
-                      type="button"
-                      aria-label="助手设置"
-                      title="助手设置"
-                      className="flex h-8 w-8 items-center justify-center rounded-md text-mist transition-colors hover:bg-elevate hover:text-paper"
-                      onClick={() => setSettingsOpen(true)}
-                    >
-                      <Settings2 size={16} />
-                    </button>
-                  ) : null}
+                  <button
+                    type="button"
+                    aria-label="更多操作"
+                    title="更多操作"
+                    className={cn(
+                      'relative flex h-8 w-8 items-center justify-center rounded-lg transition-colors',
+                      menuOpen
+                        ? 'bg-elevate-strong text-paper'
+                        : 'text-mist hover:bg-elevate hover:text-paper',
+                    )}
+                    onClick={() => {
+                      setModelMenuOpen(false)
+                      setMenuOpen((v) => !v)
+                    }}
+                  >
+                    <Ellipsis size={16} />
+                    {showMenuDot ? (
+                      <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-ok" />
+                    ) : null}
+                  </button>
                   <button
                     type="button"
                     aria-label="关闭助手"
                     title="关闭助手"
-                    className="flex h-8 w-8 items-center justify-center rounded-md text-mist transition-colors hover:bg-elevate hover:text-paper"
+                    className="flex h-8 w-8 items-center justify-center rounded-lg text-mist transition-colors hover:bg-elevate hover:text-paper"
                     onClick={() => setOpen(false)}
                   >
-                    <X size={17} />
+                    <X size={16} />
                   </button>
                 </div>
               </div>
+
+              {/* 活跃流式细光束 */}
+              {streaming || reconnecting ? (
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-x-0 -bottom-px h-[1.5px] overflow-hidden"
+                >
+                  <div className="assistant-beam h-full w-1/3 bg-gradient-to-r from-transparent via-signal to-info" />
+                </div>
+              ) : null}
+
+              {/* 模型预设切换浮层 */}
+              {modelMenuOpen && presets.length > 1 ? (
+                <div className="absolute left-3.5 top-full z-30 mt-1.5 w-64 overflow-hidden rounded-2xl border border-line bg-panel-2/95 p-1.5 shadow-menu backdrop-blur-xl">
+                  <div className="px-2.5 py-1 text-[10px] font-medium tracking-wide text-mist-soft">
+                    切换模型
+                  </div>
+                  <div className="mt-0.5 grid gap-0.5">
+                    {presets.map((preset) => {
+                      const selected = preset.id === activePresetId
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          disabled={streaming}
+                          onClick={() => {
+                            setModelMenuOpen(false)
+                            void switchModelPreset(preset.id)
+                          }}
+                          className={cn(
+                            'flex items-center gap-2 rounded-xl px-2.5 py-2 text-left transition-colors',
+                            selected ? 'bg-signal/12 text-paper' : 'text-paper hover:bg-elevate',
+                          )}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate text-xs font-medium">{preset.label}</div>
+                            <div className="truncate font-mono text-[10px] text-mist-soft">
+                              {preset.model}
+                            </div>
+                          </div>
+                          {selected ? <Check size={13} className="shrink-0 text-signal" /> : null}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              ) : null}
+
+              {/* 顶栏聚合菜单（收纳次级入口与上下文状态） */}
+              {menuOpen ? (
+                <div className="absolute right-3.5 top-full z-30 mt-1.5 w-60 overflow-hidden rounded-2xl border border-line bg-panel-2/95 p-1.5 shadow-menu backdrop-blur-xl">
+                  <div className="grid gap-0.5 text-xs">
+                    {conversationId ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuOpen(false)
+                          setFilesOpen(true)
+                        }}
+                        className="flex items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-paper transition-colors hover:bg-elevate"
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          <FolderOpen size={14} className="text-mist" />
+                          文件与沙箱工作区
+                        </span>
+                        <span className="flex items-center gap-1.5">
+                          {sandboxRunning ? <span className="h-1.5 w-1.5 rounded-full bg-ok" /> : null}
+                          {stagedFilesCount > 0 ? (
+                            <span className="rounded-full bg-elevate-strong px-1.5 py-0.5 font-mono text-[10px] text-mist">
+                              {stagedFilesCount}
+                            </span>
+                          ) : null}
+                        </span>
+                      </button>
+                    ) : null}
+
+                    {lastConversation && !streaming ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuOpen(false)
+                          void loadConversation(lastConversation.id)
+                        }}
+                        className="flex items-center gap-2 rounded-xl px-2.5 py-2 text-left text-paper transition-colors hover:bg-elevate"
+                      >
+                        <RotateCcw size={14} className="shrink-0 text-mist" />
+                        <span className="min-w-0 flex-1 truncate">恢复：{lastConversation.title}</span>
+                      </button>
+                    ) : null}
+
+                    {canManage ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuOpen(false)
+                          setSettingsOpen(true)
+                        }}
+                        className="flex items-center gap-2 rounded-xl px-2.5 py-2 text-left text-paper transition-colors hover:bg-elevate"
+                      >
+                        <Settings2 size={14} className="text-mist" />
+                        助手设置
+                      </button>
+                    ) : null}
+                  </div>
+
+                  {contextStats && messages.length > 0 ? (
+                    <div className="mt-1.5 border-t border-line/70 px-2.5 pb-1.5 pt-2">
+                      <div className="flex items-center justify-between text-[10px] text-mist">
+                        <span>上下文窗口</span>
+                        <span className="font-mono tabular-nums text-paper">
+                          {formatTokens(contextStats.estimated_tokens)} / {formatTokens(contextStats.context_window)}
+                        </span>
+                      </div>
+                      <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-elevate-strong">
+                        <div
+                          className={cn(
+                            'h-full rounded-full transition-all',
+                            contextStats.usage_ratio >= 0.85
+                              ? 'bg-danger'
+                              : contextStats.usage_ratio >= 0.65
+                                ? 'bg-warn'
+                                : 'bg-signal',
+                          )}
+                          style={{ width: `${Math.max(4, contextPct)}%` }}
+                        />
+                      </div>
+                      {conversationId && !streaming ? (
+                        <button
+                          type="button"
+                          disabled={compacting}
+                          onClick={() => {
+                            setMenuOpen(false)
+                            void compactContext()
+                          }}
+                          className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg border border-line bg-panel px-2 py-1.5 text-[11px] text-paper transition-colors hover:border-signal/40 hover:text-signal disabled:opacity-40"
+                        >
+                          {compacting ? (
+                            <Loader2 size={11} className="animate-spin" />
+                          ) : (
+                            <Minimize2 size={11} />
+                          )}
+                          {contextStats.has_summary ? '再次压缩上下文' : '压缩上下文'}
+                        </button>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
             </header>
 
             {!configured && !settingsLoading ? (
-              <div className="flex shrink-0 items-center gap-2 border-b border-warn/20 bg-warn/10 px-4 py-2 text-[11px] leading-5 text-warn">
-                <MessageCircle size={13} className="shrink-0" />
-                <span className="min-w-0 flex-1">
-                  {canManage ? '还没有配置对话模型，配好就能开始使用。' : '助手还没有配置对话模型，请联系管理员。'}
+              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-warn/20 bg-warn/10 px-4 py-2 text-xs text-warn">
+                <span className="truncate">
+                  {canManage ? '请先配置对话模型' : '助手未配置模型，请联系管理员'}
                 </span>
                 {canManage ? (
                   <button
                     type="button"
-                    className="shrink-0 rounded-md border border-warn/40 px-2 py-0.5 font-medium text-warn transition-colors hover:bg-warn/10"
+                    className="shrink-0 rounded-lg border border-warn/35 px-2.5 py-0.5 text-[11px] font-medium text-warn transition-colors hover:bg-warn/15"
                     onClick={() => setSettingsOpen(true)}
                   >
-                    去配置
+                    配置
                   </button>
                 ) : null}
               </div>
             ) : null}
 
             {hasPendingApproval ? (
-              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-warn/20 bg-warn/10 px-4 py-1.5 text-[11px] leading-5 text-warn">
+              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-warn/20 bg-warn/10 px-4 py-2 text-[11px] text-warn">
                 <span className="inline-flex min-w-0 items-center gap-1.5">
                   <Clock3 size={13} className="shrink-0" />
                   <span className="truncate">
                     {pendingApprovals.length > 1
-                      ? `有 ${pendingApprovals.length} 项操作等待确认`
-                      : '有操作等待你确认，处理后可继续对话。'}
+                      ? `${pendingApprovals.length} 项操作待确认`
+                      : '有操作待确认'}
                   </span>
                 </span>
                 {pendingApprovals.length > 1 && !streaming ? (
                   <div className="flex shrink-0 items-center gap-1.5">
                     <button
                       type="button"
-                      className="inline-flex items-center gap-1 rounded-md bg-signal px-2 py-0.5 text-[10px] font-medium text-on-signal hover:brightness-110"
+                      className="inline-flex items-center gap-1 rounded-lg bg-signal px-2 py-0.5 text-[10px] font-medium text-on-signal hover:brightness-110"
                       onClick={() =>
                         void decideBatchApprovals(
                           pendingApprovals.map((item) => ({ approval_id: item.id, decision: 'approve' })),
@@ -444,7 +677,7 @@ export function AssistantPanel() {
                     </button>
                     <button
                       type="button"
-                      className="rounded-md border border-warn/40 px-2 py-0.5 text-[10px] text-warn hover:bg-danger/10 hover:text-danger"
+                      className="rounded-lg border border-warn/35 px-2 py-0.5 text-[10px] text-warn hover:bg-danger/10 hover:text-danger"
                       onClick={() =>
                         void decideBatchApprovals(
                           pendingApprovals.map((item) => ({ approval_id: item.id, decision: 'reject' })),
@@ -459,11 +692,12 @@ export function AssistantPanel() {
             ) : null}
 
             {error && configured ? (
-              <div className="shrink-0 border-b border-danger/20 bg-danger/10 px-4 py-1.5 text-[11px] leading-5 text-danger">
+              <div className="shrink-0 border-b border-danger/20 bg-danger/10 px-4 py-2 text-xs leading-5 text-danger">
                 {error}
               </div>
             ) : null}
 
+            {/* 消息画布 */}
             <div className="relative min-h-0 flex-1">
               <div
                 ref={scrollRef}
@@ -476,10 +710,10 @@ export function AssistantPanel() {
                 onTouchMove={() => {
                   userScrollRef.current = true
                 }}
-                className="assistant-scroll h-full overflow-y-auto overflow-x-hidden overscroll-none bg-panel bg-[radial-gradient(circle_at_50%_-10%,rgba(200,245,66,0.045),transparent_38%)] px-3 py-4 shadow-[inset_0_10px_18px_-18px_rgba(0,0,0,0.7)]"
+                className="assistant-scroll h-full overflow-y-auto overflow-x-hidden overscroll-contain px-3.5 py-4 lg:px-4"
               >
                 {messages.length ? (
-                  <div ref={contentRef} className="mx-auto grid w-full max-w-2xl content-start gap-4">
+                  <div ref={contentRef} className="mx-auto grid w-full max-w-2xl content-start gap-5 pb-2">
                     {messages.map((message) => (
                       <MessageBubble
                         key={message.id}
@@ -490,52 +724,62 @@ export function AssistantPanel() {
                       />
                     ))}
                     {streaming && !messages.at(-1)?.pending && stage ? (
-                      <div className="flex items-center gap-2 pl-9 text-[11px] text-mist-soft">
+                      <div className="flex items-center gap-2 text-[11px] text-mist-soft">
                         <Loader2 size={12} className="animate-spin text-signal" />
-                        {stage}
+                        <span>{stage}</span>
                       </div>
                     ) : null}
                   </div>
                 ) : (
-                  <div className="mx-auto flex h-full w-full max-w-md flex-col items-center justify-center px-4 pb-8 text-center">
-                    <div className="relative mb-4 flex h-16 w-16 items-center justify-center rounded-2xl border border-signal/25 bg-gradient-to-br from-signal/20 via-panel-2 to-info/10 text-signal shadow-glow-soft">
-                      <Sparkles size={28} />
-                      <span className="absolute inset-0 rounded-2xl bg-signal/10 blur-xl" aria-hidden="true" />
+                  <div className="relative mx-auto flex h-full w-full max-w-sm flex-col items-center justify-center px-2 pb-6 text-center">
+                    {/* 极克制微点阵光晕 */}
+                    <div
+                      aria-hidden="true"
+                      className="assistant-dot-grid pointer-events-none absolute inset-x-4 top-1/2 h-56 -translate-y-1/2 text-signal/20 [mask-image:radial-gradient(closest-side,black,transparent)]"
+                    />
+                    <div className="relative mb-4 flex h-14 w-14 items-center justify-center rounded-2xl border border-signal/30 bg-gradient-to-br from-signal/20 via-panel-2 to-info/15 text-signal shadow-glow-soft">
+                      <span
+                        aria-hidden="true"
+                        className="absolute -inset-2 rounded-[22px] border border-signal/12"
+                      />
+                      <Sparkles size={24} />
                     </div>
-                    <h3 className="text-base font-semibold text-paper">今天想做什么？</h3>
-                    <p className="mt-1.5 max-w-xs text-xs leading-5 text-mist">
-                      支持查询站内数据、调用外部 SDK 与 MCP 能力、拖放/粘贴文件，刷新页面自动恢复现场。
+                    <h3 className="relative text-[17px] font-semibold tracking-tight text-paper">
+                      有什么可以帮你？
+                    </h3>
+                    <p className="relative mt-1 font-mono text-[11px] tracking-wide text-mist-soft">
+                      站内数据 · MCP · 外部 SDK · 沙箱
                     </p>
-                    <div className="mt-5 grid w-full grid-cols-1 gap-2 sm:grid-cols-2">
+
+                    <div className="relative mt-6 grid w-full grid-cols-1 gap-2 sm:grid-cols-2">
                       {suggestions.map((item) => (
                         <button
                           key={item.prompt}
                           type="button"
                           disabled={!configured}
                           onClick={() => applySuggestion(item.prompt)}
-                          className="group flex min-h-10 items-center justify-between gap-2 rounded-xl border border-line bg-panel-2/60 px-3 py-2 text-left text-xs text-paper transition-all hover:border-signal/35 hover:bg-signal/5 disabled:cursor-not-allowed disabled:opacity-40"
+                          className="group flex min-h-10 items-center justify-between gap-2 rounded-xl border border-line/80 bg-panel-2/65 px-3 py-2 text-left text-xs text-paper backdrop-blur-sm transition-all hover:border-signal/40 hover:bg-panel-2 disabled:cursor-not-allowed disabled:opacity-40"
                         >
                           <span className="truncate">{item.label}</span>
-                          <ArrowUp size={13} className="shrink-0 text-mist transition-transform group-hover:-translate-y-0.5 group-hover:text-signal" />
+                          <ArrowUp
+                            size={12}
+                            className="shrink-0 text-mist-soft transition-transform group-hover:-translate-y-0.5 group-hover:text-signal"
+                          />
                         </button>
                       ))}
                     </div>
+
                     {lastConversation ? (
                       <button
                         type="button"
                         disabled={!configured}
                         onClick={() => void loadConversation(lastConversation.id)}
-                        className="mt-4 inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-line bg-panel-2/60 px-3 text-xs text-paper transition-colors hover:border-signal/35 hover:bg-signal/5 disabled:cursor-not-allowed disabled:opacity-40"
+                        className="relative mt-4 inline-flex max-w-full items-center gap-1.5 rounded-full border border-line/70 bg-panel-2/50 px-3 py-1.5 text-[11px] text-mist transition-colors hover:border-signal/35 hover:text-paper disabled:cursor-not-allowed disabled:opacity-40"
                       >
-                        <RotateCcw size={13} className="text-signal" />
-                        回到上一次对话
-                        <span className="max-w-[180px] truncate text-mist-soft">· {lastConversation.title}</span>
+                        <RotateCcw size={11} className="shrink-0 text-signal" />
+                        <span className="truncate">继续：{lastConversation.title}</span>
                       </button>
                     ) : null}
-                    <div className="mt-4 flex items-center gap-1.5 text-[10px] text-mist-soft">
-                      <span className="h-1 w-1 rounded-full bg-signal" />
-                      接口按当前账号权限调用，写操作需要审批
-                    </div>
                   </div>
                 )}
               </div>
@@ -543,7 +787,8 @@ export function AssistantPanel() {
               {!nearBottom && messages.length ? (
                 <button
                   type="button"
-                  className="absolute bottom-3 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1 rounded-full border border-line bg-panel/95 px-3 py-1.5 text-[11px] text-mist shadow-menu backdrop-blur transition-colors hover:text-paper"
+                  aria-label="回到底部"
+                  className="liquid-pill absolute bottom-3 left-1/2 z-10 flex h-8 -translate-x-1/2 items-center gap-1 rounded-full px-3 text-[11px] text-paper transition-transform active:scale-95"
                   onClick={() => scrollToBottom(true)}
                 >
                   <ArrowDown size={12} />
@@ -552,51 +797,62 @@ export function AssistantPanel() {
               ) : null}
             </div>
 
-            <div className="relative shrink-0 border-t border-line bg-panel px-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-2.5">
+            {/* 底部悬浮输入舱 */}
+            <div className="relative shrink-0 bg-gradient-to-t from-panel via-panel/95 to-transparent px-3 pb-[calc(0.65rem+env(safe-area-inset-bottom))] pt-2 lg:px-3.5 lg:pb-3">
+              {/* Skills 浮层 */}
               {skillsOpen && canViewSkills ? (
-                <div className="absolute bottom-full left-3 right-3 z-20 mb-2 flex max-h-72 flex-col overflow-hidden rounded-xl border border-line-strong bg-panel-2 shadow-floating">
-                  <div className="flex items-center justify-between gap-2 border-b border-line/60 px-3 py-2 text-[11px] text-mist">
-                    <span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-paper">
-                      <BookOpen size={12} className="shrink-0 text-signal" />
-                      <span className="truncate">按需披露 Skills（仅勾选项对助手可见）</span>
+                <div className="absolute bottom-full left-3 right-3 z-20 mb-2 flex max-h-72 flex-col overflow-hidden rounded-2xl border border-line bg-panel-2/95 shadow-floating backdrop-blur-xl">
+                  <div className="flex items-center justify-between gap-2 border-b border-line/60 px-3 py-2 text-xs">
+                    <span className="inline-flex items-center gap-1.5 font-medium text-paper">
+                      <BookOpen size={13} className="text-signal" />
+                      按需挂载 Skills
                     </span>
-                    <div className="flex shrink-0 items-center gap-2">
+                    <div className="flex items-center gap-2">
                       {enabledSkills.length ? (
                         <button
                           type="button"
-                          className="text-[10px] text-mist hover:text-danger"
+                          className="text-[11px] text-mist hover:text-danger"
                           onClick={() => void clearDisclosedSkills()}
                         >
-                          清空({enabledSkills.length})
+                          清空
                         </button>
                       ) : null}
-                      <button type="button" className="text-mist hover:text-paper" onClick={() => setSkillsOpen(false)}>
-                        <X size={13} />
+                      <button
+                        type="button"
+                        aria-label="关闭技能列表"
+                        className="text-mist hover:text-paper"
+                        onClick={() => setSkillsOpen(false)}
+                      >
+                        <X size={14} />
                       </button>
                     </div>
                   </div>
                   <div className="border-b border-line/60 px-2.5 py-1.5">
-                    <div className="flex items-center gap-1.5 rounded-lg border border-line bg-control px-2 py-1">
-                      <Search size={12} className="shrink-0 text-mist-soft" />
+                    <div className="flex items-center gap-1.5 rounded-xl border border-line/80 bg-control px-2.5 py-1.5">
+                      <Search size={13} className="shrink-0 text-mist-soft" />
                       <input
                         type="text"
                         value={skillFilter}
                         onChange={(event) => setSkillFilter(event.target.value)}
-                        placeholder="按名称、分类或关键词筛选…"
-                        className="w-full bg-transparent text-xs text-paper outline-none placeholder:text-mist-soft"
+                        placeholder="搜索技能…"
+                        className="w-full bg-transparent text-[15px] text-paper outline-none placeholder:text-mist-soft sm:text-xs"
                       />
                       {skillFilter ? (
-                        <button type="button" onClick={() => setSkillFilter('')} className="text-mist-soft hover:text-paper">
-                          <X size={11} />
+                        <button
+                          type="button"
+                          onClick={() => setSkillFilter('')}
+                          className="text-mist-soft hover:text-paper"
+                        >
+                          <X size={12} />
                         </button>
                       ) : null}
                     </div>
                   </div>
-                  <div className="flex-1 overflow-y-auto p-1.5">
+                  <div className="assistant-scroll flex-1 overflow-y-auto p-1.5">
                     {skillsQuery.isPending ? (
-                      <div className="px-2 py-4 text-center text-xs text-mist">加载 Skills…</div>
+                      <div className="px-2 py-5 text-center text-xs text-mist">加载中…</div>
                     ) : filteredSkills.length ? (
-                      <div className="grid gap-1">
+                      <div className="grid gap-0.5">
                         {filteredSkills.map((skill) => {
                           const checked = enabledSkills.includes(skill.slug)
                           return (
@@ -605,14 +861,16 @@ export function AssistantPanel() {
                               type="button"
                               onClick={() => void toggleDisclosedSkill(skill.slug)}
                               className={cn(
-                                'flex items-start gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors',
-                                checked ? 'bg-signal/15 text-paper' : 'text-paper hover:bg-elevate',
+                                'flex items-start gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs transition-colors',
+                                checked ? 'bg-signal/12 text-paper' : 'text-paper hover:bg-elevate',
                               )}
                             >
                               <span
                                 className={cn(
                                   'mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border',
-                                  checked ? 'border-signal bg-signal text-on-signal' : 'border-line bg-panel',
+                                  checked
+                                    ? 'border-signal bg-signal text-on-signal'
+                                    : 'border-line-strong/70 bg-panel',
                                 )}
                               >
                                 {checked ? <Check size={10} /> : null}
@@ -620,12 +878,12 @@ export function AssistantPanel() {
                               <span className="min-w-0 flex-1">
                                 <span className="flex items-center gap-1.5">
                                   <span className="truncate font-medium">{skill.name}</span>
-                                  <span className="shrink-0 rounded bg-ink/40 px-1 py-0.5 text-[9px] text-mist-soft">
+                                  <span className="shrink-0 rounded bg-elevate px-1.5 py-0.5 text-[9px] text-mist-soft">
                                     {skill.category}
                                   </span>
                                 </span>
                                 {skill.description ? (
-                                  <span className="mt-0.5 line-clamp-1 block text-[10px] text-mist">
+                                  <span className="mt-0.5 line-clamp-1 block text-[11px] text-mist">
                                     {skill.description}
                                   </span>
                                 ) : null}
@@ -635,8 +893,8 @@ export function AssistantPanel() {
                         })}
                       </div>
                     ) : (
-                      <div className="px-2 py-4 text-center text-xs text-mist">
-                        {skillFilter ? '没有匹配的 Skill' : '暂无可用 Skills'}
+                      <div className="px-2 py-5 text-center text-xs text-mist">
+                        {skillFilter ? '无匹配结果' : '暂无可用 Skills'}
                       </div>
                     )}
                   </div>
@@ -645,16 +903,19 @@ export function AssistantPanel() {
 
               <div className="mx-auto w-full max-w-2xl">
                 {pendingAttachments.length || enabledSkills.length || uploadingAttachments ? (
-                  <div className="mb-2 flex flex-wrap items-center gap-1.5">
+                  <div className="no-scrollbar mb-2 flex items-center gap-1.5 overflow-x-auto pb-0.5">
                     {enabledSkills.map((slug) => (
                       <span
                         key={slug}
-                        title={`已对当前会话披露：${slug}`}
-                        className="inline-flex max-w-[190px] items-center gap-1 rounded-lg border border-signal/35 bg-signal/10 px-2 py-0.5 text-[11px] text-signal"
+                        className="inline-flex max-w-[180px] shrink-0 items-center gap-1 rounded-full border border-signal/30 bg-signal/10 px-2.5 py-0.5 text-[11px] text-signal"
                       >
                         <BookOpen size={11} className="shrink-0" />
                         <span className="truncate">{skillNameMap.get(slug) || slug}</span>
-                        <button type="button" onClick={() => void toggleDisclosedSkill(slug)} aria-label="取消披露此 Skill">
+                        <button
+                          type="button"
+                          onClick={() => void toggleDisclosedSkill(slug)}
+                          aria-label="移除 Skill"
+                        >
                           <X size={11} />
                         </button>
                       </span>
@@ -662,11 +923,14 @@ export function AssistantPanel() {
                     {pendingAttachments.map((att) => (
                       <span
                         key={att.id}
-                        className="inline-flex max-w-[200px] items-center gap-1.5 rounded-lg border border-line bg-panel-2 px-2 py-1 text-[11px] text-paper"
+                        className="inline-flex max-w-[200px] shrink-0 items-center gap-1.5 rounded-full border border-line bg-panel-2 px-2.5 py-0.5 text-[11px] text-paper"
                       >
-                        {att.is_image ? <ImageIcon size={12} className="shrink-0 text-signal" /> : <Paperclip size={12} className="shrink-0 text-signal" />}
+                        {att.is_image ? (
+                          <ImageIcon size={11} className="shrink-0 text-signal" />
+                        ) : (
+                          <Paperclip size={11} className="shrink-0 text-signal" />
+                        )}
                         <span className="truncate">{att.filename}</span>
-                        <span className="shrink-0 text-[10px] text-mist-soft">{att.size_label}</span>
                         <button
                           type="button"
                           aria-label="删除附件"
@@ -678,8 +942,8 @@ export function AssistantPanel() {
                       </span>
                     ))}
                     {uploadingAttachments ? (
-                      <span className="inline-flex items-center gap-1 rounded-lg border border-line bg-panel-2 px-2 py-1 text-[11px] text-mist">
-                        <Loader2 size={11} className="animate-spin text-signal" /> 上传中…
+                      <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-line bg-panel-2 px-2.5 py-0.5 text-[11px] text-mist">
+                        <Loader2 size={11} className="animate-spin text-signal" /> 上传中
                       </span>
                     ) : null}
                   </div>
@@ -698,49 +962,8 @@ export function AssistantPanel() {
                   }}
                 />
 
-                <div className="flex items-end gap-1.5 rounded-2xl border border-line-strong bg-control p-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] transition-[border-color,box-shadow] focus-within:border-signal/60 focus-within:ring-2 focus-within:ring-signal/15">
-                  <button
-                    type="button"
-                    aria-label="新建对话"
-                    title="新建对话"
-                    disabled={streaming}
-                    className="mb-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-mist transition-colors hover:bg-elevate hover:text-paper disabled:opacity-35"
-                    onClick={newConversation}
-                  >
-                    <SquarePen size={16} />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="上传附件"
-                    title="上传文件或图片（也支持拖拽或 Ctrl+V 粘贴）"
-                    disabled={!configured || streaming || uploadingAttachments}
-                    className="mb-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-mist transition-colors hover:bg-elevate hover:text-paper disabled:opacity-35"
-                    onClick={() => fileInputRef.current?.click()}
-                  >
-                    <Paperclip size={16} />
-                  </button>
-                  {canViewSkills ? (
-                    <button
-                      type="button"
-                      aria-label="按需披露 Skills"
-                      title="按需选择要向助手披露的 Skills（默认不暴露，输入 / 也可快速打开）"
-                      disabled={!configured || streaming}
-                      className={cn(
-                        'relative mb-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-colors disabled:opacity-35',
-                        skillsOpen || enabledSkills.length
-                          ? 'bg-signal/15 text-signal'
-                          : 'text-mist hover:bg-elevate hover:text-paper',
-                      )}
-                      onClick={() => setSkillsOpen((v) => !v)}
-                    >
-                      <BookOpen size={15} />
-                      {enabledSkills.length ? (
-                        <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-signal px-1 text-[9px] font-semibold text-on-signal">
-                          {enabledSkills.length}
-                        </span>
-                      ) : null}
-                    </button>
-                  ) : null}
+                {/* 两层式全宽输入舱：移动端输入区全宽，底部精简工具栏 */}
+                <div className="rounded-[20px] border border-line-strong/80 bg-control/95 px-3 pb-2 pt-2.5 shadow-[0_8px_24px_-12px_rgba(0,0,0,0.45)] transition-[border-color,box-shadow] focus-within:border-signal/60 focus-within:ring-2 focus-within:ring-signal/15">
                   <textarea
                     ref={inputRef}
                     value={draft}
@@ -768,79 +991,151 @@ export function AssistantPanel() {
                     rows={1}
                     placeholder={
                       !configured
-                        ? '请先配置对话模型'
+                        ? '请先配置模型'
                         : hasPendingApproval
-                          ? '请先处理待审批操作'
-                          : '描述任务，或粘贴/拖拽文件…'
+                          ? '请先处理待确认操作'
+                          : '输入指令，或输入 / 选择技能…'
                     }
                     disabled={!configured || hasPendingApproval}
-                    className="max-h-32 min-h-10 flex-1 resize-none bg-transparent px-2 py-2 text-sm leading-5 text-paper outline-none placeholder:text-mist-soft disabled:cursor-not-allowed"
+                    className="max-h-36 min-h-[26px] w-full resize-none bg-transparent text-[16px] leading-6 text-paper outline-none placeholder:text-mist-soft disabled:cursor-not-allowed sm:text-sm sm:leading-5"
                   />
-                  {streaming ? (
-                    <button
-                      type="button"
-                      aria-label="停止生成"
-                      title="停止生成"
-                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-line bg-panel text-paper transition-colors hover:border-danger/40 hover:text-danger"
-                      onClick={stop}
-                    >
-                      <Square size={14} fill="currentColor" />
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      aria-label="发送"
-                      title="发送"
-                      disabled={!canSend}
-                      className={cn(
-                        'flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-all',
-                        canSend
-                          ? 'bg-signal text-on-signal shadow-[0_6px_20px_-8px_rgba(200,245,66,0.8)] hover:brightness-110 active:scale-95'
-                          : 'bg-elevate text-mist-soft',
-                      )}
-                      onClick={submit}
-                    >
-                      <ArrowUp size={17} />
-                    </button>
-                  )}
-                </div>
-                <div className="mt-1.5 flex items-center justify-between gap-2 px-1 text-[10px] text-mist-soft">
-                  <span className="truncate">Enter 发送 · 粘贴/拖放文件 · 输入 / 选 Skill</span>
-                  <div className="flex shrink-0 items-center gap-2">
-                    {contextStats && messages.length > 0 ? (
-                      <div className="inline-flex items-center gap-1.5">
-                        <span
-                          title={`估算上下文：${contextStats.estimated_tokens} / ${contextStats.context_window} tokens${contextStats.has_summary ? '（含已压缩摘要）' : ''}`}
+
+                  <div className="mt-1.5 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        aria-label="上传附件"
+                        title="上传文件或图片"
+                        disabled={!configured || streaming || uploadingAttachments}
+                        className="flex h-8 w-8 items-center justify-center rounded-full text-mist transition-colors hover:bg-elevate hover:text-paper disabled:opacity-35"
+                        onClick={() => fileInputRef.current?.click()}
+                      >
+                        <Paperclip size={16} />
+                      </button>
+
+                      {canViewSkills ? (
+                        <button
+                          type="button"
+                          aria-label="选择 Skills"
+                          title="按需挂载 Skills"
+                          disabled={!configured || streaming}
                           className={cn(
-                            'inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[9px] tabular-nums',
+                            'inline-flex h-8 items-center gap-1 rounded-full px-2 text-xs transition-colors disabled:opacity-35',
+                            skillsOpen || enabledSkills.length
+                              ? 'bg-signal/15 text-signal'
+                              : 'text-mist hover:bg-elevate hover:text-paper',
+                          )}
+                          onClick={() => setSkillsOpen((v) => !v)}
+                        >
+                          <BookOpen size={15} />
+                          {enabledSkills.length ? (
+                            <span className="font-mono text-[11px] font-medium">
+                              {enabledSkills.length}
+                            </span>
+                          ) : null}
+                        </button>
+                      ) : null}
+
+                      {conversationId ? (
+                        <button
+                          type="button"
+                          aria-label="文件与沙箱工作区"
+                          title="文件暂存区与沙箱工作区"
+                          className={cn(
+                            'relative inline-flex h-8 items-center gap-1 rounded-full px-2 text-xs transition-colors',
+                            sandboxRunning
+                              ? 'bg-ok/12 text-ok hover:bg-ok/18'
+                              : 'text-mist hover:bg-elevate hover:text-paper',
+                          )}
+                          onClick={() => setFilesOpen(true)}
+                        >
+                          <FolderOpen size={15} />
+                          {sandboxRunning ? (
+                            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-ok" />
+                          ) : null}
+                          {stagedFilesCount > 0 ? (
+                            <span className="font-mono text-[11px] font-medium">
+                              {stagedFilesCount}
+                            </span>
+                          ) : null}
+                        </button>
+                      ) : null}
+
+                      <button
+                        type="button"
+                        disabled={streaming}
+                        aria-label={executionMode === 'auto' ? '当前 Auto 模式，点击切换为审批模式' : '当前审批模式，点击切换为 Auto 模式'}
+                        title={
+                          executionMode === 'auto'
+                            ? 'Auto 自动模式：写操作免审批直接执行（点击切换）'
+                            : '审批模式：写操作需人工确认（点击切换为 Auto）'
+                        }
+                        onClick={() =>
+                          void switchExecutionMode(executionMode === 'auto' ? 'approval' : 'auto')
+                        }
+                        className={cn(
+                          'inline-flex h-7 items-center gap-1 rounded-full border px-2 text-[11px] font-medium transition-all disabled:opacity-45',
+                          executionMode === 'auto'
+                            ? 'border-signal/35 bg-signal/14 text-signal hover:bg-signal/20'
+                            : 'border-line/80 bg-panel-2/70 text-mist hover:border-line-strong hover:text-paper',
+                        )}
+                      >
+                        {executionMode === 'auto' ? <Zap size={11} /> : <ShieldCheck size={11} />}
+                        <span>{executionMode === 'auto' ? 'Auto' : '审批'}</span>
+                      </button>
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      {contextStats && contextStats.usage_ratio >= 0.7 && conversationId && !streaming ? (
+                        <button
+                          type="button"
+                          disabled={compacting}
+                          onClick={() => void compactContext()}
+                          title="上下文接近上限，点击压缩"
+                          className={cn(
+                            'inline-flex h-7 items-center gap-1 rounded-full px-2 font-mono text-[10px] font-medium transition-opacity hover:opacity-90 disabled:opacity-40',
                             contextStats.usage_ratio >= 0.85
                               ? 'bg-danger/15 text-danger'
-                              : contextStats.usage_ratio >= 0.65
-                                ? 'bg-warn/15 text-warn'
-                                : 'bg-elevate text-mist',
+                              : 'bg-warn/15 text-warn',
                           )}
                         >
-                          {formatTokens(contextStats.estimated_tokens)}/{formatTokens(contextStats.context_window)}
-                          {contextStats.has_summary ? '·已压缩' : ''}
-                        </span>
-                        {conversationId && !streaming ? (
-                          <button
-                            type="button"
-                            disabled={compacting}
-                            title="手动压缩较早对话上下文，释放窗口空间"
-                            onClick={() => void compactContext()}
-                            className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[10px] text-mist transition-colors hover:bg-elevate hover:text-signal disabled:opacity-40"
-                          >
-                            {compacting ? <Loader2 size={10} className="animate-spin" /> : <Minimize2 size={10} />}
-                            <span>压缩</span>
-                          </button>
-                        ) : null}
-                      </div>
-                    ) : (
-                      <span className="truncate">
-                        {hasPendingApproval ? '等待审批' : streaming ? stage || '正在处理' : activeModel || '未配置模型'}
-                      </span>
-                    )}
+                          {compacting ? (
+                            <Loader2 size={10} className="animate-spin" />
+                          ) : (
+                            <Minimize2 size={10} />
+                          )}
+                          <span>{contextPct}%</span>
+                        </button>
+                      ) : null}
+
+                      {streaming ? (
+                        <button
+                          type="button"
+                          aria-label="停止生成"
+                          title="停止生成"
+                          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-line-strong bg-panel-2 text-paper transition-colors hover:border-danger/50 hover:text-danger active:scale-95"
+                          onClick={stop}
+                        >
+                          <Square size={12} fill="currentColor" />
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          aria-label="发送"
+                          title="发送"
+                          disabled={!canSend}
+                          className={cn(
+                            'flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-all',
+                            canSend
+                              ? 'bg-signal text-on-signal shadow-[0_6px_18px_-6px_rgba(200,245,66,0.75)] hover:brightness-110 active:scale-95'
+                              : 'bg-elevate text-mist-soft',
+                          )}
+                          onClick={submit}
+                        >
+                          <ArrowUp size={16} />
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
               </div>

@@ -35,6 +35,27 @@ from app.services.credentials import get_upstream_credential
 from app.services.model_caps import parse_model_records
 
 DEFAULT_TITLE = "新对话"
+VALID_EXECUTION_MODES = frozenset({"approval", "auto"})
+
+
+def normalize_execution_mode(raw: Any, *, allow_empty: bool = False) -> str:
+    value = str(raw or "").strip().lower()
+    if not value and allow_empty:
+        return ""
+    if value not in VALID_EXECUTION_MODES:
+        raise ValueError("执行模式必须是 approval 或 auto")
+    return value
+
+
+def effective_execution_mode(
+    conv: AssistantConversation | None,
+    settings: AssistantSettings | None,
+) -> str:
+    conv_mode = str(getattr(conv, "execution_mode", "") or "").strip().lower()
+    if conv_mode in VALID_EXECUTION_MODES:
+        return conv_mode
+    default_mode = str(getattr(settings, "default_execution_mode", "approval") or "approval").strip().lower()
+    return default_mode if default_mode in VALID_EXECUTION_MODES else "approval"
 
 DEFAULT_SYSTEM_PROMPT = """你是「AI 一体化服务平台」的站内助手，帮助当前登录的管理员完成站点里的实际任务。
 
@@ -228,6 +249,7 @@ def settings_payload(db: Session) -> dict[str, Any]:
         "allow_sandbox": bool(getattr(row, "allow_sandbox", False)),
         "sandbox_allow_network": bool(getattr(row, "sandbox_allow_network", False)),
         "sandbox_require_approval": bool(getattr(row, "sandbox_require_approval", False)),
+        "default_execution_mode": effective_execution_mode(None, row),
         "sandbox_configured": bool(get_settings().sandbox_docker_url.strip()),
         "sandbox_image": get_settings().sandbox_image,
         "model_presets": _parse_presets(getattr(row, "model_presets_json", "[]")),
@@ -320,6 +342,8 @@ def update_settings(db: Session, payload: dict[str, Any]) -> dict[str, Any]:
         row.sandbox_allow_network = _as_bool(payload, "sandbox_allow_network", False)
     if "sandbox_require_approval" in payload:
         row.sandbox_require_approval = _as_bool(payload, "sandbox_require_approval", False)
+    if "default_execution_mode" in payload:
+        row.default_execution_mode = normalize_execution_mode(payload.get("default_execution_mode"))
     if "model_presets" in payload:
         raw_presets = payload.get("model_presets")
         if not isinstance(raw_presets, list):
@@ -358,11 +382,19 @@ def update_settings(db: Session, payload: dict[str, Any]) -> dict[str, Any]:
     return settings_payload(db)
 
 
-def create_conversation(db: Session, admin_id: int, title: str | None = None) -> AssistantConversation:
+def create_conversation(
+    db: Session,
+    admin_id: int,
+    title: str | None = None,
+    *,
+    execution_mode: str = "",
+) -> AssistantConversation:
+    cleaned_mode = normalize_execution_mode(execution_mode, allow_empty=True)
     row = AssistantConversation(
         id=uuid.uuid4().hex,
         admin_id=admin_id,
         title=(title or DEFAULT_TITLE).strip()[:200] or DEFAULT_TITLE,
+        execution_mode=cleaned_mode,
     )
     db.add(row)
     db.flush()
@@ -495,6 +527,18 @@ def update_conversation_skills(
     return cleaned
 
 
+def update_conversation_mode(
+    db: Session,
+    row: AssistantConversation,
+    mode: str,
+) -> str:
+    cleaned = normalize_execution_mode(mode, allow_empty=True)
+    row.execution_mode = cleaned
+    row.updated_at = utcnow()
+    db.flush()
+    return cleaned
+
+
 def truncate_messages_from(
     db: Session, conversation_id: str, message_id: int
 ) -> int:
@@ -617,6 +661,7 @@ def conversation_payload(
         "title": row.title,
         "override_account_id": getattr(row, "override_account_id", None),
         "override_model": getattr(row, "override_model", "") or "",
+        "execution_mode": effective_execution_mode(row, settings),
         "enabled_skills": parse_enabled_skills(getattr(row, "enabled_skills_json", "[]")),
         "context": context_stats_payload(
             estimated_tokens=est_tokens,

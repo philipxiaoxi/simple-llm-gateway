@@ -100,6 +100,7 @@ export async function streamAssistantMessage(
     page?: AssistantStreamPage
     attachment_ids?: string[]
     skills?: string[]
+    execution_mode?: 'approval' | 'auto'
   },
   { signal, onEvent }: StreamOptions,
 ) {

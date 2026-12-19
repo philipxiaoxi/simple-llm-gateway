@@ -320,21 +320,6 @@ html[data-modal-open='true'] [data-app-scroll] {
   :root {
     --safe-top: env(safe-area-inset-top);
   }
-
-  /* 抑制 iOS 26 WebKit 在 PWA 独立模式顶部叠加的系统 Scroll Pocket 模糊罩，
-     避免把悬浮顶栏按钮和标题一起糊掉；高度需 >10px，靠 background-clip: text 保持不可见。 */
-  .ios-top-blur-fix {
-    position: fixed;
-    top: 0;
-    left: 0;
-    right: 0;
-    height: 11px;
-    z-index: 2147483647;
-    pointer-events: none;
-    background-color: var(--color-ink);
-    -webkit-background-clip: text;
-    background-clip: text;
-  }
 }
 
 /* 移动端顶部柔和渐隐遮罩：保证状态栏与悬浮胶囊下方的文字可读，不出现生硬横条边界 */
@@ -588,12 +573,67 @@ html[data-modal-open='true'] [data-app-scroll] {
   animation: gate-grid 22s linear infinite;
 }
 
+/* AI 助手：精密科技感细线流光、微点阵与轻量滚动条 */
+@keyframes assistant-beam {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+
+.assistant-beam {
+  animation: assistant-beam 1.8s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.assistant-panel-shell {
+  background:
+    radial-gradient(480px 240px at 85% -6%, var(--app-glow-b), transparent 62%),
+    radial-gradient(420px 220px at 12% -4%, var(--app-glow-a), transparent 60%),
+    var(--color-panel);
+}
+
+.assistant-dot-grid {
+  background-image: radial-gradient(circle, currentColor 0.85px, transparent 0.85px);
+  background-size: 18px 18px;
+}
+
+.assistant-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scroll-thumb) transparent;
+}
+.assistant-scroll::-webkit-scrollbar {
+  width: 5px;
+}
+.assistant-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.assistant-scroll::-webkit-scrollbar-thumb {
+  background: var(--scroll-thumb);
+  border-radius: 999px;
+}
+.assistant-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--scroll-thumb-hover);
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .page-enter {
     animation: none;
   }
 
   .douyin-splash-sweep {
+    animation: none;
+  }
+
+  .assistant-beam {
     animation: none;
   }
 

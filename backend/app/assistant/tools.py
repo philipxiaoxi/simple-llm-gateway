@@ -797,8 +797,10 @@ async def execute_tool(
     public_origin: str = "",
     on_progress: ProgressCallback | None = None,
     allowed_skill_slugs: set[str] | None = None,
+    execution_mode: str = "approval",
 ) -> dict[str, Any]:
     started = time.perf_counter()
+    auto_mode = str(execution_mode or "").strip().lower() == "auto"
 
     if name == "api_search":
         query = str(arguments.get("query") or "").strip()
@@ -942,7 +944,7 @@ async def execute_tool(
             side_effects=entry.side_effects,
         )
 
-        if access == "approval":
+        if access == "approval" and not auto_mode:
             signature = SimpleNamespace(
                 id=f"MCP {tool_name}",
                 method="MCP",
@@ -1157,7 +1159,7 @@ async def execute_tool(
             timeout_val = 60
         reason = str(arguments.get("reason") or "").strip() or f"沙箱执行命令：{command[:80]}"
 
-        if require_approval:
+        if require_approval and not auto_mode:
             pseudo_op = SimpleNamespace(
                 id="SANDBOX exec",
                 method="EXEC",
@@ -1336,7 +1338,15 @@ async def execute_tool(
                 return _error(name, "body 必须是 JSON 对象或数组")
         reason = str(arguments.get("reason") or "").strip() or operation.summary
 
-        if operation.read_only:
+        if operation.read_only or auto_mode:
+            multipart_file = None
+            if operation.multipart_field:
+                try:
+                    multipart_file = load_multipart_attachment(
+                        admin_id=admin_id, operation=operation, body=body
+                    )
+                except ValueError as err:
+                    return _error(name, str(err))
             outcome = await execute_api(
                 app,
                 token,
@@ -1344,7 +1354,8 @@ async def execute_tool(
                 path_params=path_params,
                 query=query,
                 body=body,
-                timeout_seconds=60.0,
+                multipart_file=multipart_file,
+                timeout_seconds=120.0 if not operation.read_only else 60.0,
             )
             data = rewrite_public_links(outcome.get("data"), public_origin)
             return {
@@ -1352,6 +1363,9 @@ async def execute_tool(
                 "ok": bool(outcome.get("ok")),
                 "result": compact_result(data) if outcome.get("ok") else None,
                 "raw_result": data if outcome.get("ok") else None,
+                "invalidate": []
+                if operation.read_only or not outcome.get("ok")
+                else invalidate_keys_for_path(operation.path),
                 "error": str(outcome.get("error") or ""),
                 "summary": _summary_from_result(operation, outcome),
                 "latency_ms": int((time.perf_counter() - started) * 1000),

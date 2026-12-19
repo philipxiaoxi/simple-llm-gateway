@@ -576,6 +576,7 @@ def _ensure_assistant_columns(connection) -> None:  # type: ignore[no-untyped-de
             "allow_sandbox": "ALTER TABLE assistant_settings ADD COLUMN allow_sandbox BOOLEAN DEFAULT 0 NOT NULL",
             "sandbox_allow_network": "ALTER TABLE assistant_settings ADD COLUMN sandbox_allow_network BOOLEAN DEFAULT 0 NOT NULL",
             "sandbox_require_approval": "ALTER TABLE assistant_settings ADD COLUMN sandbox_require_approval BOOLEAN DEFAULT 0 NOT NULL",
+            "default_execution_mode": "ALTER TABLE assistant_settings ADD COLUMN default_execution_mode VARCHAR(16) DEFAULT 'approval' NOT NULL",
             "model_presets_json": "ALTER TABLE assistant_settings ADD COLUMN model_presets_json TEXT DEFAULT '[]' NOT NULL",
         }.items():
             if column not in settings_columns:
@@ -587,6 +588,10 @@ def _ensure_assistant_columns(connection) -> None:  # type: ignore[no-untyped-de
         if "override_model" not in conv_columns:
             connection.execute(
                 text("ALTER TABLE assistant_conversations ADD COLUMN override_model VARCHAR(256) DEFAULT '' NOT NULL")
+            )
+        if "execution_mode" not in conv_columns:
+            connection.execute(
+                text("ALTER TABLE assistant_conversations ADD COLUMN execution_mode VARCHAR(16) DEFAULT '' NOT NULL")
             )
         if "enabled_skills_json" not in conv_columns:
             connection.execute(

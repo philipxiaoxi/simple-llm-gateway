@@ -37,6 +37,7 @@ from app.assistant.store import (
     conversation_payload,
     create_conversation,
     delete_conversation,
+    effective_execution_mode,
     get_approval,
     get_conversation,
     list_conversations,
@@ -49,6 +50,7 @@ from app.assistant.store import (
     settings_payload,
     settings_row,
     truncate_messages_from,
+    update_conversation_mode,
     update_conversation_model,
     update_conversation_skills,
     update_settings,
@@ -517,12 +519,20 @@ def post_conversation(
     admin: Admin = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ):
-    title = str((payload or {}).get("title") or "").strip() or None
-    row = create_conversation(db, admin.id, title=title)
-    db.commit()
+    body = payload or {}
+    title = str(body.get("title") or "").strip() or None
+    raw_mode = str(body.get("execution_mode") or "").strip()
+    try:
+        row = create_conversation(db, admin.id, title=title, execution_mode=raw_mode)
+        db.commit()
+    except ValueError as error:
+        db.rollback()
+        raise _error(str(error)) from error
+    settings = settings_row(db, create=False)
     return {
         "id": row.id,
         "title": row.title,
+        "execution_mode": effective_execution_mode(row, settings),
         "created_at": row.created_at.isoformat() if row.created_at else None,
         "updated_at": row.updated_at.isoformat() if row.updated_at else None,
     }
@@ -581,6 +591,8 @@ def patch_conversation(
                 if account is None or account.status != "active":
                     raise ValueError("所选模型账号不可用")
                 update_conversation_model(db, row, account_id=acc_id, model=model_name)
+        if "execution_mode" in body and body.get("execution_mode") is not None:
+            update_conversation_mode(db, row, str(body.get("execution_mode") or ""))
         if "enabled_skills" in body:
             raw_skills = body.get("enabled_skills")
             if not isinstance(raw_skills, list):
@@ -598,11 +610,13 @@ def patch_conversation(
     except ValueError as error:
         db.rollback()
         raise _error(str(error)) from error
+    settings = settings_row(db, create=False)
     return {
         "id": row.id,
         "title": row.title,
         "override_account_id": getattr(row, "override_account_id", None),
         "override_model": getattr(row, "override_model", "") or "",
+        "execution_mode": effective_execution_mode(row, settings),
         "enabled_skills": parse_enabled_skills(getattr(row, "enabled_skills_json", "[]")),
         "updated_at": row.updated_at.isoformat() if row.updated_at else None,
     }
@@ -765,7 +779,14 @@ async def post_message(
         raise _error("消息不能为空")
     if len(content) > 8000:
         raise _error("消息不能超过 8000 个字符")
-    _owned_conversation(db, admin, conversation_id)
+    conv_row = _owned_conversation(db, admin, conversation_id)
+    if "execution_mode" in body and body.get("execution_mode"):
+        try:
+            update_conversation_mode(db, conv_row, str(body.get("execution_mode") or ""))
+            db.commit()
+        except ValueError as error:
+            db.rollback()
+            raise _error(str(error)) from error
     if pending_approval(db, conversation_id) is not None:
         raise HTTPException(
             status_code=409,
